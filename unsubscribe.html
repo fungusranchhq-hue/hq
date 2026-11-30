@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unsubscribe · Fungus Ranch</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="site-head"><img src="assets/logo-light.png" alt="Fungus Ranch"></header>
+<main class="doc" id="main">
+  <h1>Unsubscribe</h1>
+  <p>Stop getting the Fungus Ranch weekly pick list by email?</p>
+  <button class="btn" id="go">Unsubscribe me</button>
+  <div id="msg" class="msg" hidden></div>
+  <p class="fine" style="margin-top:24px">Changed your mind later? Sign up again any time on our <a href="./join.html">pick list page</a>.</p>
+</main>
+<footer class="site-foot">© 2026 Fungus Ranch LLC · <a href="./privacy.html">Privacy</a></footer>
+<script>
+// The button (not just opening the link) unsubscribes, so email link-scanners can't unsubscribe people by accident.
+const q = new URLSearchParams(location.search), msg = document.getElementById("msg"), btn = document.getElementById("go");
+const show = (t, ok) => { msg.textContent = t; msg.className = "msg " + (ok ? "ok" : "err"); msg.hidden = false; };
+btn.onclick = async () => {
+  if (q.get("test")) { btn.hidden = true; return show("This was a test email, so nothing changed. Real emails unsubscribe right here.", true); }
+  btn.disabled = true; btn.textContent = "One moment…";
+  try {
+    const r = await fetch("https://us-central1-mycopop-hq.cloudfunctions.net/frUnsubscribe", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ t: q.get("t"), c: q.get("c") || "main", ch: "email" }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error);
+    btn.hidden = true; show("You're unsubscribed. You won't get the pick list by email anymore.", true);
+  } catch (e) { btn.disabled = false; btn.textContent = "Unsubscribe me"; show((e.message || "Something went wrong") + " Email fungusranchhq@gmail.com and we'll take you off the list.", false); }
+};
+</script>
+</body>
+</html>

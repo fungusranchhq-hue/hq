@@ -33,7 +33,7 @@ service cloud.firestore {
     function bizColl(c) {
       return c in ['products','productAliases','suppliers','purchases','purchaseLines',
                    'lots','movements','preserveProjects','clients','sales','saleLines',
-                   'pickLists','orders','auditLog','inbox','priceHistory'];
+                   'pickLists','orders','auditLog','inbox','priceHistory','pickListSends'];
     }
     match /{coll}/{docId} {
       allow read, delete: if bizColl(coll) && ownsExisting();

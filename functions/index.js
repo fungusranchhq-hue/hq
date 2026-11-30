@@ -230,3 +230,101 @@ functions.http("frIngestInvoice", async (req, res) => {
     res.status(500).json({ ok: false, error: String(e.message || e) });
   }
 });
+
+// =====================================================================
+// Pick list sending (staff only). Emails go out through the Apps Script web app in
+// fungusranchhq@gmail.com, so they come from that address. Consent is re-checked here on the
+// server: nobody gets anything unless their own contact record says opted-in for that channel.
+// =====================================================================
+const PUBLIC_BASE = "https://fungusranchhq-hue.github.io/hq/";
+function cors(req, res) {
+  const origin = req.get("origin");
+  if (ALLOWED_ORIGINS.includes(origin)) { res.set("Access-Control-Allow-Origin", origin); res.set("Vary", "Origin"); }
+  if (req.method === "OPTIONS") { res.set("Access-Control-Allow-Methods", "POST"); res.set("Access-Control-Allow-Headers", "Authorization, Content-Type"); res.set("Access-Control-Max-Age", "3600"); res.status(204).send(""); return true; }
+  return false;
+}
+const contactsOf = (c) => [{ id: "main", name: c.contactName || "", email: c.email || null, mobile: c.mobile || null, channel: c.channel, optIn: c.optIn || {} }, ...(c.contacts || [])];
+const canGet = (k, ch) => ch === "email" ? ["email", "both"].includes(k.channel) && k.email && k.optIn?.email?.status === "opted-in"
+                                         : ["text", "both"].includes(k.channel) && k.mobile && k.optIn?.sms?.status === "opted-in";
+
+const senderUrl = () => (/^https:\/\/script\.google\.com\//.test(process.env.GMAIL_SENDER_URL || "") ? process.env.GMAIL_SENDER_URL.trim() : null);
+async function gmailSend(messages) {
+  const url = senderUrl();
+  if (!url) throw new Error("Email sending isn't connected yet (Gmail web app URL missing).");
+  const out = [];
+  for (let i = 0; i < messages.length; i += 40) {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, redirect: "follow",
+      body: JSON.stringify({ secret: process.env.INGEST_SECRET, action: "send", messages: messages.slice(i, i + 40) }) });
+    const txt = await r.text();
+    let j; try { j = JSON.parse(txt); } catch { throw new Error(`Gmail sender answered with something unexpected (HTTP ${r.status}). Is the web app deployed with access "Anyone"?`); }
+    if (!j.ok) throw new Error(`Gmail sender: ${j.error}`);
+    out.push(...j.results); out.remaining = j.remaining;
+  }
+  return out;
+}
+
+functions.http("frSendPickList", async (req, res) => {
+  if (cors(req, res)) return;
+  if (req.method !== "POST") return res.status(405).send("POST only");
+  const staffEmail = await staffFromToken(req).catch(() => null);
+  if (!staffEmail) return res.status(403).json({ ok: false, error: "Sign in again." });
+  const { pickListId, subject, html, text, recipients = [], test = false, quotaOnly = false } = req.body || {};
+  try {
+    if (quotaOnly) {
+      if (!senderUrl()) return res.json({ ok: true, connected: false });
+      const r = await fetch(senderUrl(), { method: "POST", headers: { "Content-Type": "application/json" }, redirect: "follow", body: JSON.stringify({ secret: process.env.INGEST_SECRET, action: "quota" }) });
+      const j = await r.json().catch(() => ({}));
+      return res.json({ ok: true, connected: !!j.ok, remaining: j.remaining ?? null });
+    }
+    if (!pickListId || !html || !subject) return res.status(400).json({ ok: false, error: "Missing pick list content." });
+    if (test) {
+      const r = await gmailSend([{ to: staffEmail, subject: `[TEST] ${subject}`, html: html.replaceAll("{{UNSUB}}", PUBLIC_BASE + "unsubscribe.html?test=1"), text }]);
+      return res.json({ ok: r[0]?.ok, error: r[0]?.error, to: staffEmail, remaining: r.remaining });
+    }
+    const biz = (await db.collection("businesses").doc(BID).get()).data() || {};
+    const ids = [...new Set(recipients.map((r) => r.clientId))];
+    const clients = new Map();
+    if (ids.length) (await db.getAll(...ids.map((id) => db.collection("clients").doc(String(id)))))
+      .forEach((d) => d.exists && d.get("businessId") === BID && clients.set(d.id, { id: d.id, ...d.data() }));
+    const emails = [], log = [], seen = new Set();
+    for (const r of recipients) {
+      const c = clients.get(r.clientId), k = c && contactsOf(c).find((x) => x.id === r.contactId);
+      const base = { pickListId, clientId: r.clientId, contactId: r.contactId, channel: r.channel, client: c?.businessName || "", name: k?.name || "" };
+      if (!c || !k || c.active === false) { log.push({ ...base, status: "skipped", error: "contact not found" }); continue; }
+      if (r.channel === "text") {
+        log.push({ ...base, to: k.mobile, status: "skipped", error: canGet(k, "text") ? "Texting turns on after Twilio approval" : "no text consent" });
+        continue;
+      }
+      if (!canGet(k, "email")) { log.push({ ...base, to: k.email, status: "skipped", error: "no email consent" }); continue; }
+      const to = k.email.toLowerCase();
+      if (seen.has(to)) continue; seen.add(to);
+      const unsub = `${PUBLIC_BASE}unsubscribe.html?t=${encodeURIComponent(c.orderGuideToken || "")}&c=${encodeURIComponent(k.id)}`;
+      emails.push({ to, subject, html: html.replaceAll("{{UNSUB}}", unsub), text: `${text || ""}\n\nUnsubscribe: ${unsub}`, _log: { ...base, to } });
+    }
+    const results = emails.length ? await gmailSend(emails.map(({ _log, ...m }) => m)) : [];
+    emails.forEach((m, i) => log.push({ ...m._log, status: results[i]?.ok ? "sent" : "failed", error: results[i]?.error || null }));
+    const at = new Date().toISOString();
+    const batch = db.batch();
+    log.forEach((l) => batch.set(db.collection("pickListSends").doc(), { businessId: BID, ...l, at, by: staffEmail }));
+    const sent = log.filter((l) => l.status === "sent").length, failed = log.filter((l) => l.status === "failed").length;
+    batch.set(db.collection("pickLists").doc(pickListId), { status: sent ? "sent" : "published", lastSentAt: at,
+      sendLog: FieldValue.arrayUnion({ at, by: staffEmail, how: "email", sent, failed, skipped: log.length - sent - failed }) }, { merge: true });
+    await batch.commit();
+    res.json({ ok: true, sent, failed, skipped: log.length - sent - failed, log: log.map(({ pickListId, ...l }) => l), remaining: results.remaining ?? null });
+  } catch (e) { console.error(e); res.status(500).json({ ok: false, error: String(e.message || e) }); }
+});
+
+// One-tap unsubscribe from the link in every pick list email (public; the token is the client's private one).
+functions.http("frUnsubscribe", async (req, res) => {
+  if (cors(req, res)) return;
+  if (req.method !== "POST") return res.status(405).send("POST only");
+  const { t, c: contactId = "main", ch = "email" } = req.body || {};
+  if (!t || String(t).length < 20) return res.status(400).json({ ok: false, error: "This link isn't complete." });
+  const snap = await db.collection("clients").where("orderGuideToken", "==", String(t)).limit(1).get();
+  if (snap.empty) return res.status(404).json({ ok: false, error: "We couldn't find that subscription." });
+  const doc = snap.docs[0], c = doc.data(), key = ch === "sms" ? "sms" : "email";
+  const stamp = { status: "opted-out", at: new Date().toISOString(), method: "email-unsubscribe-link", by: null };
+  if (contactId === "main") await doc.ref.update({ [`optIn.${key}`]: { ...(c.optIn?.[key] || {}), ...stamp } });
+  else await doc.ref.update({ contacts: (c.contacts || []).map((k) => k.id === contactId ? { ...k, optIn: { ...(k.optIn || {}), [key]: { ...(k.optIn?.[key] || {}), ...stamp } } } : k) });
+  res.json({ ok: true, business: c.businessName || "" });
+});

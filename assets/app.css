@@ -181,3 +181,13 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .sms-wrap { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 700px) { .sms-wrap { grid-template-columns: minmax(0, 1fr); } }
 #smsText { font-family: ui-monospace, Menlo, monospace; font-size: 14px; }
+
+.send-status { padding: 10px 14px; border-radius: 10px; background: var(--gold-wash); font-size: 14px; margin-bottom: 12px; }
+.send-status.ok { background: #e7f2e9; color: var(--ok); } .send-status.warn { background: #fbeedd; color: #7a4a12; }
+.recips { display: grid; gap: 4px; max-height: 55vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px; background: var(--card); margin: 8px 0 12px; }
+.recip { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; cursor: pointer; }
+.recip:hover { background: #f6f6f6; } .recip.off { opacity: .55; cursor: default; }
+.recip input { width: 20px; height: 20px; accent-color: var(--ink); flex: none; }
+.recip .grow { flex: 1; min-width: 0; display: grid; }
+.recip .chans { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.send-actions { display: flex; gap: 10px; flex-wrap: wrap; position: sticky; bottom: 0; background: var(--paper); padding: 10px 0; }

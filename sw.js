@@ -2,7 +2,7 @@
 // App files: network first (so updates show up), falling back to the saved copy.
 // Firebase SDK + fonts: saved once and reused (their URLs are versioned).
 // Data itself is cached by Firestore's own offline storage, not here.
-const VERSION = "frhq-2026-11-30-17";
+const VERSION = "frhq-2026-11-30-18";
 const SHELL = ["./", "index.html", "assets/site.css", "assets/app.css", "assets/logo-light.png", "assets/logo.png",
   "assets/icon.png", "assets/icon-192.png", "js/app.js", "js/store.js", "js/csv.js", "js/firebase-config.js", "js/views2.js", "js/views3.js", "manifest.webmanifest"];
 const SDK = ["firebase-app", "firebase-auth", "firebase-firestore", "firebase-storage"].map((m) => `https://www.gstatic.com/firebasejs/11.0.2/${m}.js`);

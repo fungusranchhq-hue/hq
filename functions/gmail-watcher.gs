@@ -1,10 +1,32 @@
-// Fungus Ranch HQ: inbox watcher. Runs inside fungusranchhq@gmail.com (script.google.com).
-// Every 5 minutes it sends new emails that have PDF or photo attachments to the HQ invoice reader,
-// then labels them "HQ/processed" so they're only sent once.
+// Fungus Ranch HQ: inbox watcher + email sender. Runs inside fungusranchhq@gmail.com (script.google.com).
+// 1) Every 5 minutes it sends new emails that have PDF or photo attachments to the HQ invoice reader,
+//    then labels them "HQ/processed" so they're only sent once.
+// 2) As a web app (doPost), it sends the weekly pick list emails from fungusranchhq@gmail.com when
+//    you press Send in the HQ app. Gmail allows about 100 recipients a day from a script.
 //
 // Setup (one time):
 //   1. Project Settings → Script properties → add HQ_URL and HQ_SECRET (Claude gives you both).
 //   2. Run `setup` once and approve the Gmail permission prompt.
+//   3. Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone → Deploy.
+//      Send Claude the Web app URL.
+
+function doPost(e) {
+  const out = (o) => ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+  let body;
+  try { body = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: "bad json" }); }
+  if (!body.secret || body.secret !== PropertiesService.getScriptProperties().getProperty("HQ_SECRET")) return out({ ok: false, error: "forbidden" });
+  if (body.action === "quota") return out({ ok: true, remaining: MailApp.getRemainingDailyQuota() });
+  if (body.action !== "send") return out({ ok: false, error: "unknown action" });
+  const results = [];
+  (body.messages || []).forEach((m) => {
+    if (MailApp.getRemainingDailyQuota() < 1) { results.push({ to: m.to, ok: false, error: "Gmail daily limit reached" }); return; }
+    try {
+      GmailApp.sendEmail(m.to, m.subject, m.text || "", { htmlBody: m.html, name: m.fromName || "Fungus Ranch", replyTo: m.replyTo || undefined });
+      results.push({ to: m.to, ok: true });
+    } catch (err) { results.push({ to: m.to, ok: false, error: String(err && err.message || err) }); }
+  });
+  return out({ ok: true, results, remaining: MailApp.getRemainingDailyQuota() });
+}
 
 const LABEL = "HQ/processed";
 const ERROR_LABEL = "HQ/error";

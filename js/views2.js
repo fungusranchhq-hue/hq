@@ -293,19 +293,20 @@ export function renderPickList(view) {
       <span class="pill ${pl.status === "draft" ? "warn" : "ok"}">${pl.status}</span>
       <span class="count">Order by Thu ${fmtShort(pl.cutoff)} · delivery Wed ${fmtShort(pl.deliveryDate)}</span>
       <span class="spacer"></span>
-      <div class="seg small-seg">${["build", "email", "text"].map((v) => `<label><input type="radio" name="plv" value="${v}" ${UI.plView === v ? "checked" : ""}><span>${{ build: "Build", email: "Email preview", text: "Text preview" }[v]}</span></label>`).join("")}</div>
+      <div class="seg small-seg">${["build", "email", "text", "send"].map((v) => `<label><input type="radio" name="plv" value="${v}" ${UI.plView === v ? "checked" : ""}><span>${{ build: "Build", email: "Email", text: "Text", send: "Send" }[v]}</span></label>`).join("")}</div>
     </div>
     <div id="plBody"></div>`;
   X.$("#plWeek", view).onchange = (e) => { UI.plWeek = e.target.value; X.render(); };
   X.$$('input[name="plv"]', view).forEach((r) => (r.onchange = () => { UI.plView = r.value; X.render(); }));
   const body = X.$("#plBody", view);
 
+  if (UI.plView === "send") { renderSend(body, pl, biz); return; }
   if (UI.plView === "email") {
     body.innerHTML = `<div class="toolbar"><button class="btn small" id="copyEmail">Copy email</button><button class="btn small ghost" id="publish">${pl.status === "draft" ? "Publish web page" : "Update web page"}</button>
       <a class="btn small ghost" href="${PUBLIC_BASE}picklist.html?w=${pl.id}" target="_blank">Open web page</a>
       <button class="btn small ghost" id="markSent">${pl.status === "sent" ? "Sent ✓" : "Mark as sent"}</button></div>
       ${missingAddr ? `<div class="callout fine">Marketing emails must show a mailing address (US CAN-SPAM). Tell Claude the Fungus Ranch mailing address and it'll be added to the footer.</div>` : ""}
-      <p class="fine">To send now: tap Copy email, open Gmail as fungusranchhq@gmail.com, paste into a new message and put the opted-in clients in BCC. Automatic sending comes with the Gmail connection.</p>
+      <p class="fine">Ready? Use the <b>Send</b> tab to pick who gets it and send. (Copy email + BCC still works as a backup.)</p>
       <iframe id="emailFrame" class="email-frame" title="Email preview"></iframe>
       <div class="section-title">Who would get it</div><div id="recips" class="fine"></div>`;
     X.$("#emailFrame", body).srcdoc = emailHtml(pl, biz);
@@ -358,7 +359,7 @@ export function renderPickList(view) {
         <button type="button" class="star ${it?.featured ? "on" : ""}" title="Featured" ${it ? "" : "disabled"}>★</button>
       </div>`;
     }).join("")}</div>`).join("")}
-    <div class="actions"><span class="fine">Saved automatically.</span><div class="right"><button class="btn ghost" id="delPl">Delete this week</button><button class="btn" id="toEmail">Preview email →</button></div></div>`;
+    <div class="actions"><span class="fine">Saved automatically.</span><div class="right"><button class="btn ghost" id="delPl">Delete this week</button><button class="btn" id="toEmail">Preview →</button><button class="btn gold" id="toSend">Send →</button></div></div>`;
 
   let timer;
   const collect = () => {
@@ -382,6 +383,7 @@ export function renderPickList(view) {
     X.$(".star", r).onclick = (e) => { e.currentTarget.classList.toggle("on"); save(true); };
   });
   X.$("#toEmail", body).onclick = () => { UI.plView = "email"; X.render(); };
+  X.$("#toSend", body).onclick = () => { UI.plView = "send"; X.render(); };
   X.$("#delPl", body).onclick = async () => { if (await X.ask(`Delete the pick list for ${fmtDate(pl.id)}?`)) { await X.S().remove("pickLists", pl.id); X.toast("Deleted"); } };
 }
 
@@ -428,8 +430,97 @@ function smsInfo(msg, hasPhoto) {
   return `${msg.length} characters · ${segs} text segment${segs > 1 ? "s" : ""}${gsm ? "" : " (special characters make segments shorter)"} · shows as one message on their phone`;
 }
 
+
+// ---------- SEND: choose recipients, test, send ----------
+const SEND_URL = "https://us-central1-mycopop-hq.cloudfunctions.net/frSendPickList";
+const SEL = new Map(); // pickListId -> Map(key -> bool)
+async function callSend(payload) {
+  const token = await X.idToken();
+  if (!token) throw new Error("Sign in again to send.");
+  const r = await fetch(SEND_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
+  const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+  if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+function audience() {
+  const rows = [];
+  for (const c of X.get("clients").filter((c) => c.active !== false).sort((a, b) => (a.businessName || "").localeCompare(b.businessName || ""))) {
+    for (const k of X.recipients(c)) {
+      const em = ["email", "both"].includes(k.channel) && k.email && k.optIn?.email?.status === "opted-in";
+      const tx = ["text", "both"].includes(k.channel) && k.mobile && k.optIn?.sms?.status === "opted-in";
+      if (!k.email && !k.mobile) continue;
+      rows.push({ key: `${c.id}|${k.id}`, clientId: c.id, contactId: k.id, client: c.businessName || c.contactName || "", name: k.name || "", role: k.role || "",
+                  email: k.email, mobile: k.mobile, em, tx, standing: !!c.standingOrder,
+                  why: em || tx ? "" : (k.optIn?.email?.status === "opted-out" || k.optIn?.sms?.status === "opted-out") ? "unsubscribed" : "no consent yet" });
+    }
+  }
+  return rows;
+}
+function renderSend(body, pl, biz) {
+  const { esc } = X;
+  const rows = audience();
+  const sel = SEL.get(pl.id) || new Map(); SEL.set(pl.id, sel);
+  rows.forEach((r) => { if (!sel.has(r.key)) sel.set(r.key, r.em || r.tx); });
+  const texting = !!biz.textingEnabled;
+  const q = (UI.sendQ || "").toLowerCase();
+  const shown = rows.filter((r) => !q || `${r.client} ${r.name} ${r.email} ${r.mobile}`.toLowerCase().includes(q));
+  const chosen = rows.filter((r) => sel.get(r.key));
+  const nEmail = chosen.filter((r) => r.em).length, nText = chosen.filter((r) => r.tx).length;
+  const sends = X.get("pickListSends").filter((s) => s.pickListId === pl.id).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  body.innerHTML = `
+    <div class="send-status" id="sendStatus"><span class="spinner"></span> Checking email connection…</div>
+    <div class="toolbar"><input type="search" id="sendQ" placeholder="Search clients or contacts" value="${esc(UI.sendQ || "")}">
+      <button class="btn small ghost" id="selAll">Select all</button><button class="btn small ghost" id="selNone">Select none</button></div>
+    <div class="count">${rows.filter((r) => r.em || r.tx).length} of ${rows.length} contacts can receive it · ${nEmail} email · ${nText} text selected</div>
+    <div class="recips">${shown.map((r) => `<label class="recip ${r.em || r.tx ? "" : "off"}">
+      <input type="checkbox" data-key="${esc(r.key)}" ${sel.get(r.key) ? "checked" : ""} ${r.em || r.tx ? "" : "disabled"}>
+      <span class="grow"><b>${esc(r.client)}</b>${r.name ? ` · ${esc(r.name)}` : ""}${r.role ? ` <span class="fine">(${esc(r.role)})</span>` : ""}
+        <span class="fine">${[r.email, r.mobile].filter(Boolean).map(esc).join(" · ")}</span></span>
+      <span class="chans">${r.em ? '<span class="pill ok">email</span>' : ""}${r.tx ? `<span class="pill ${texting ? "ok" : ""}">text</span>` : ""}${r.why ? `<span class="pill warn">${r.why}</span>` : ""}${r.standing ? '<span class="pill">standing</span>' : ""}</span>
+    </label>`).join("") || `<div class="empty">No contacts match.</div>`}</div>
+    <div class="send-actions">
+      <button class="btn ghost" id="sendTest">Send test email to me</button>
+      <button class="btn gold" id="sendEmail" ${nEmail ? "" : "disabled"}>Send email to ${nEmail}</button>
+      <button class="btn" id="sendText" ${texting && nText ? "" : "disabled"} title="${texting ? "" : "Turns on after Twilio approves the 10DLC registration"}">Send text to ${nText}</button>
+    </div>
+    ${texting ? "" : `<p class="fine">Texting turns on after Twilio approves the 10DLC registration. Texts will go one-to-one from the Fungus Ranch number.</p>`}
+    <div id="sendResult"></div>
+    ${sends.length ? `<div class="section-title">Send log</div><div class="tbl"><table><tr><th>When</th><th>Client</th><th>To</th><th>How</th><th>Result</th></tr>
+      ${sends.slice(0, 200).map((s) => `<tr><td>${new Date(s.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</td><td>${esc(s.client)}${s.name ? ` · ${esc(s.name)}` : ""}</td><td>${esc(s.to || "")}</td><td>${s.channel}</td>
+        <td><span class="pill ${s.status === "sent" ? "ok" : s.status === "failed" ? "bad" : "warn"}">${s.status}</span>${s.error ? ` <span class="fine">${esc(s.error)}</span>` : ""}</td></tr>`).join("")}</table></div>` : ""}`;
+
+  callSend({ quotaOnly: true }).then((j) => {
+    const el = X.$("#sendStatus", body); if (!el) return;
+    el.innerHTML = j.connected ? `✅ Email sending is connected · sends from fungusranchhq@gmail.com${j.remaining != null ? ` · ${j.remaining} emails left today` : ""}`
+      : `⚠️ Email sending isn't connected yet. Finish the Gmail script setup (step 3: deploy it as a web app) and send Claude the link.`;
+    el.className = "send-status " + (j.connected ? "ok" : "warn");
+  }).catch((e) => { const el = X.$("#sendStatus", body); if (el) { el.textContent = "Couldn't check email sending: " + e.message; el.className = "send-status warn"; } });
+
+  const sq = X.$("#sendQ", body); sq.oninput = () => { UI.sendQ = sq.value; X.render(); };
+  X.$$("input[data-key]", body).forEach((cb) => (cb.onchange = () => { sel.set(cb.dataset.key, cb.checked); X.render(); }));
+  X.$("#selAll", body).onclick = () => { shown.forEach((r) => (r.em || r.tx) && sel.set(r.key, true)); X.render(); };
+  X.$("#selNone", body).onclick = () => { shown.forEach((r) => sel.set(r.key, false)); X.render(); };
+  const subject = `Fungus Ranch pick list · order by ${fmtShort(pl.cutoff)}`;
+  const content = () => ({ pickListId: pl.id, subject, html: emailHtml(pl, biz, "{{UNSUB}}"), text: textMessage(pl) });
+  const result = (html) => { X.$("#sendResult", body).innerHTML = html; };
+  X.$("#sendTest", body).onclick = () => X.guarded(X.$("#sendTest", body), async () => {
+    const j = await callSend({ ...content(), test: true });
+    result(j.ok ? `<div class="msg ok">Test sent to ${esc(j.to)}. Check your inbox.</div>` : `<div class="msg err">Test failed: ${esc(j.error || "")}</div>`);
+  });
+  X.$("#sendEmail", body).onclick = async () => {
+    const list = chosen.filter((r) => r.em);
+    if (!(await X.ask(`Send this week's pick list by email to ${list.length} ${list.length === 1 ? "person" : "people"} now?`, { yes: "Send" }))) return;
+    await X.guarded(X.$("#sendEmail", body), async () => {
+      await publish(pl, true); // make sure the "See the list & order" link works
+      const j = await callSend({ ...content(), recipients: list.map((r) => ({ clientId: r.clientId, contactId: r.contactId, channel: "email" })) });
+      result(`<div class="msg ${j.failed ? "err" : "ok"}">Sent to ${j.sent}${j.failed ? `, ${j.failed} failed` : ""}${j.skipped ? `, ${j.skipped} skipped` : ""}.${j.remaining != null ? ` ${j.remaining} emails left today.` : ""}</div>`);
+      X.toast(`Pick list emailed to ${j.sent}`);
+    });
+  };
+}
+
 // Email-safe HTML: tables + inline styles, absolute image URLs.
-export function emailHtml(pl, biz = {}) {
+export function emailHtml(pl, biz = {}, unsubUrl = "#") {
   const e = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const items = pl.items || [];
   const feat = items.find((i) => i.featured && i.photo);
@@ -457,6 +548,6 @@ export function emailHtml(pl, biz = {}) {
     <tr><td style="padding:18px 24px;background:#111;font:400 12px/1.6 Arial,sans-serif;color:#bbb;text-align:center">
       Fungus Ranch LLC${biz.mailingAddress ? " · " + e(biz.mailingAddress) : ""}<br>
       You're getting this because you signed up for the Fungus Ranch pick list.
-      <a href="mailto:fungusranchhq@gmail.com?subject=Unsubscribe" style="color:#fff">Unsubscribe</a> · <a href="${PUBLIC_BASE}privacy.html" style="color:#fff">Privacy</a></td></tr>
+      <a href="${unsubUrl}" style="color:#fff">Unsubscribe</a> · <a href="${PUBLIC_BASE}privacy.html" style="color:#fff">Privacy</a></td></tr>
   </table></td></tr></table></body></html>`;
 }

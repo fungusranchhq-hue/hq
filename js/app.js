@@ -102,10 +102,10 @@ async function guarded(btn, fn) {
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
     const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent, recipients };
     initViews2(ctx); initViews3(ctx);
-    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory"].forEach((c) => S.watch(c));
+    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory", "pickListSends"].forEach((c) => S.watch(c));
     S.watch("inbox", [["status", "in", ["review", "error"]]]);
     S.watch("optInRequests", [["status", "==", "new"]]);
-    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
+    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory", "pickListSends"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
     const apBadge = () => { const n = get("purchases").filter((p) => p.status !== "logged").length + get("inbox").length; const b = $("#apBadge"); b.hidden = !n; b.textContent = n; };
     subscribe("purchases", apBadge); subscribe("inbox", apBadge);
     subscribe("optInRequests", (rows) => { const n = rows.filter((r) => r.status === "new").length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; });
