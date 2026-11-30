@@ -470,13 +470,13 @@ function editClient(id) {
 // =====================================================================
 function renderSuppliers(view) {
   const q = norm(UI.q.suppliers);
-  let rows = get("suppliers").filter((s) => !q || norm(`${s.name} ${(s.invoiceEmails || []).join(" ")} ${s.contactName}`).includes(q));
+  let rows = get("suppliers").filter((s) => !q || norm(`${s.name} ${(s.aka || []).join(" ")} ${(s.invoiceEmails || []).join(" ")} ${s.contactName}`).includes(q));
   rows.sort((a, b) => a.name.localeCompare(b.name));
   const products = get("products");
   view.innerHTML = `
     <div class="toolbar">${searchBox("suppliers", "Search suppliers")}<button class="btn small" id="addSupplier">+ Supplier</button></div>
     <div class="list">${rows.map((s) => `<div class="row" data-id="${esc(s.id)}"><div class="grow">
-      <div class="t">${esc(s.name)}</div>
+      <div class="t">${esc(s.name)}${s.contactName ? ` <span class="s">· ${esc(s.contactName)}</span>` : ""}</div>
       <div class="s">${(s.invoiceEmails || []).length ? esc(s.invoiceEmails.join(", ")) : '<span class="pill warn">no invoice email yet</span>'}</div>
       <div class="s">${(s.productIds || []).map((pid) => products.find((p) => p.id === pid)?.name).filter(Boolean).map(esc).join(", ")}</div>
     </div></div>`).join("") || `<div class="empty">No suppliers yet. Add Team Tartufi, Totally Mushrooms, Gourmet Mushrooms and the rest, each with the address their invoices come from.</div>`}</div>`;
@@ -492,6 +492,7 @@ function editSupplier(id) {
   openSheet(id ? s.name : "New supplier", `
     <form id="sf">
       <div class="field"><label>Name</label><input name="name" type="text" required value="${esc(s.name || "")}"></div>
+      <div class="field"><label>Also known as <span class="hint">(other names on invoices, comma-separated)</span></label><input name="aka" type="text" value="${esc((s.aka || []).join(", "))}"></div>
       <div class="field"><label>Invoice sender emails <span class="hint">(comma-separated; invoices from these go to purchases)</span></label><input name="invoiceEmails" type="text" value="${esc((s.invoiceEmails || []).join(", "))}"></div>
       <div class="grid2">
         <div class="field"><label>Contact name</label><input name="contactName" type="text" value="${esc(s.contactName || "")}"></div>
@@ -519,7 +520,7 @@ function editSupplier(id) {
         const clash = get("suppliers").find((o) => o.id !== id && (o.invoiceEmails || []).some((x) => invoiceEmails.includes(x)));
         if (clash) return toast(`${clash.name} already uses one of those emails`);
         await S.save("suppliers", id, {
-          name, invoiceEmails, contactName: f.contactName.value.trim(), phone: f.phone.value.trim(),
+          name, invoiceEmails, aka: f.aka.value.split(",").map((x) => x.trim()).filter(Boolean), contactName: f.contactName.value.trim(), phone: f.phone.value.trim(),
           contactEmail: f.contactEmail.value.trim().toLowerCase(), notes: f.notes.value.trim(),
           productIds: $$("#spList input:checked", body).map((i) => i.value),
         });
