@@ -78,7 +78,7 @@ export function renderDashboard(view) {
     const key = l.productId || "unmapped:" + l.itemName;
     const r = byP.get(key) || { key, name: l.product?.name || l.itemName, unit: l.product?.sellUnit || "", qty: 0, revenue: 0, cogs: 0, costed: 0, mapped: !!l.productId, target: l.product?.targetMargin ?? 0.4, lines: 0 };
     r.qty += l.quantity || 0; r.revenue += l.lineTotal || 0; r.lines++;
-    if (l.cogs != null) { r.cogs += l.cogs; r.costed += l.lineTotal || 0; }
+    if (l.cogs != null) { r.cogs += l.cogs; r.costed += l.lineTotal || 0; r.costedQty = (r.costedQty || 0) + (l.quantity || 0); }
     byP.set(key, r);
   }
   const prodRows = [...byP.values()].map((r) => ({ ...r, gp: r.costed - r.cogs, margin: r.costed ? (r.costed - r.cogs) / r.costed : null }));
@@ -139,17 +139,17 @@ export function renderDashboard(view) {
     <div class="section-title">By product · ${label}</div>
     <div class="toolbar"><span class="count">Sort</span><select id="dashSort">${[["revenue", "Sales"], ["gp", "Gross profit"], ["margin", "Lowest margin"], ["qty", "Quantity"]].map(([v, l]) => `<option value="${v}" ${v === UI.dashSort ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="tbl"><table>
-      <tr><th>Product</th><th class="n">Qty</th><th class="n">Sales</th><th class="n">COGS</th><th class="n">Profit</th><th class="n">Margin</th></tr>
+      <tr><th>Product</th><th class="n">Qty</th><th class="n">Avg sold at</th><th class="n">Avg cost</th><th class="n">Sales</th><th class="n">COGS</th><th class="n">Profit</th><th class="n">Margin</th></tr>
       ${prodRows.map((r) => `<tr class="${r.margin != null && r.margin < r.target - 0.0001 ? "lowm" : ""}">
         <td>${esc(r.name)}${!r.mapped ? ` <button class="linkbtn" data-map="${esc(r.name)}">map</button>` : ""}</td>
-        <td class="n">${+r.qty.toFixed(2)} ${esc(r.unit)}</td><td class="n">${money(r.revenue)}</td>
+        <td class="n">${+r.qty.toFixed(2)} ${esc(r.unit)}</td><td class="n">${r.qty ? money(r.revenue / r.qty) : "—"}</td><td class="n">${r.costedQty ? money(r.cogs / r.costedQty) : "—"}</td><td class="n">${money(r.revenue)}</td>
         <td class="n">${r.costed ? money(r.cogs) : "—"}</td><td class="n">${r.costed ? money(r.gp) : "—"}</td>
-        <td class="n">${r.margin == null ? '<span class="pill warn">no cost</span>' : `<span class="pill ${r.margin < r.target - 0.0001 ? "bad" : "ok"}">${pct(r.margin)}</span>`}</td></tr>`).join("") || `<tr><td colspan="6" class="fine">No sales in this period.</td></tr>`}
-      ${prodRows.length ? `<tr class="tot"><td>Total</td><td></td><td class="n">${money(s.revenue)}</td><td class="n">${money(s.cogs)}</td><td class="n">${money(s.gp)}</td><td class="n">${pct(s.margin)}</td></tr>` : ""}
+        <td class="n">${r.margin == null ? '<span class="pill warn">no cost</span>' : `<span class="pill ${r.margin < r.target - 0.0001 ? "bad" : "ok"}">${pct(r.margin)}</span>`}</td></tr>`).join("") || `<tr><td colspan="8" class="fine">No sales in this period.</td></tr>`}
+      ${prodRows.length ? `<tr class="tot"><td>Total</td><td></td><td></td><td></td><td class="n">${money(s.revenue)}</td><td class="n">${money(s.cogs)}</td><td class="n">${money(s.gp)}</td><td class="n">${pct(s.margin)}</td></tr>` : ""}
     </table></div>
 
     ${below.length || noCost.length || unmapped.length ? `<div class="section-title">Needs attention</div><div class="attn">
-      ${below.length ? `<div><b>Below target margin:</b> ${below.map((r) => `${esc(r.name)} (${pct(r.margin)})`).join(", ")}</div>` : ""}
+      ${below.length ? `<div><b>Below target margin</b> (based on what clients actually paid on invoices in this period): ${below.map((r) => `${esc(r.name)} ${pct(r.margin)} vs ${pct(r.target)}, sold at avg ${money(r.revenue / (r.qty || 1))}`).join("; ")}</div>` : ""}
       ${noCost.length ? `<div><b>Needs a cost:</b> ${noCost.map((r) => esc(r.name)).join(", ")}</div>` : ""}
       ${unmapped.length ? `<div><b>QuickBooks items not linked to a product:</b> ${unmapped.map((r) => esc(r.name)).join(", ")}. Tap "map" in the table to link one.</div>` : ""}
     </div>` : ""}

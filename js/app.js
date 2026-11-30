@@ -259,7 +259,8 @@ function editProduct(id) {
         <div class="field"><label>Target margin %</label><input name="targetMargin" type="number" step="1" min="0" max="95" inputmode="numeric" value="${p.targetMargin != null ? Math.round(p.targetMargin * 100) : 40}"></div>
       </div>
       <div class="field" id="effRow" hidden><label>Price/cost change takes effect <span class="hint">(sales before this date keep the old numbers)</span></label>
-        <input name="effectiveFrom" type="date" value="${todayISO().slice(0, 10)}" max="${todayISO().slice(0, 10)}"></div>
+        <input name="effectiveFrom" type="date" value="${todayISO().slice(0, 10)}" max="${todayISO().slice(0, 10)}">
+        <div class="check"><input type="checkbox" id="pAlways" name="always"><label for="pAlways">It's always been this. Apply it to all past sales too.</label></div></div>
       <div id="marginBox" class="callout" style="margin:4px 0 16px"></div>
       ${id ? `<details class="hist"><summary>Price &amp; cost history (${historyFor(id).length})</summary><div id="histBody"></div></details>` : ""}
       <div class="field"><label>Pick list blurb <span class="hint">(optional)</span></label><textarea name="description" rows="2">${esc(p.description || "")}</textarea></div>
@@ -302,6 +303,7 @@ function editProduct(id) {
       return { dc, dp, c, pr };
     };
     const updEff = () => { const ch = changed(); $("#effRow", body).hidden = !(ch.dc || ch.dp); };
+    $("#pAlways", body).onchange = (e) => { f.effectiveFrom.disabled = e.target.checked; };
     ["buyCost", "currentPrice", "conversionFactor"].forEach((n) => f[n].addEventListener("input", updEff));
     if (id) renderHistory(id, $("#histBody", body));
     ["conversionFactor", "buyUnit", "sellUnit"].forEach((n) => f[n].addEventListener("input", updHint)); updHint();
@@ -358,8 +360,16 @@ function editProduct(id) {
           if (data.currentCost != null) await recordChange(pid, name, "cost", data.currentCost, "2000-01-01", "baseline", { buyCost: data.buyCost });
           if (data.currentPrice != null) await recordChange(pid, name, "price", data.currentPrice, "2000-01-01", "baseline");
         } else {
-          if (ch.dc && data.currentCost != null) await recordChange(pid, name, "cost", data.currentCost, eff, "manual", { buyCost: data.buyCost, previous: p.currentCost ?? null });
-          if (ch.dp && data.currentPrice != null) await recordChange(pid, name, "price", data.currentPrice, eff, "manual", { previous: p.currentPrice ?? null });
+          if (f.always.checked) { // replace the whole history for what changed with one value
+            for (const kind of [ch.dc && "cost", ch.dp && "price"].filter(Boolean)) {
+              for (const h of historyFor(pid, kind)) await S.remove("priceHistory", h.id);
+              const v = kind === "cost" ? data.currentCost : data.currentPrice;
+              if (v != null) await S.save("priceHistory", `${pid}-${kind}-baseline`, { productId: pid, productName: name, kind, value: +Number(v).toFixed(4), effectiveFrom: "2000-01-01", source: "baseline", note: "Set as always this value", at: todayISO(), by: ME?.email || null, ...(kind === "cost" ? { buyCost: data.buyCost } : {}) });
+            }
+          } else {
+            if (ch.dc && data.currentCost != null) await recordChange(pid, name, "cost", data.currentCost, eff, "manual", { buyCost: data.buyCost, previous: p.currentCost ?? null });
+            if (ch.dp && data.currentPrice != null) await recordChange(pid, name, "price", data.currentPrice, eff, "manual", { previous: p.currentPrice ?? null });
+          }
           if (ch.dc || ch.dp) await syncCurrent(pid);
         }
         if (newPhoto) {
