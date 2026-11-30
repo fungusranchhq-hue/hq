@@ -92,10 +92,11 @@ async function guarded(btn, fn) {
   S = await connect();
   wireSignIn();
   let started = false;
-  S.onAuth((me, staff) => {
+  S.onAuth((me, staff, why) => {
     ME = me;
     if (!me) { started = false; showGate("Sign in to continue."); return; }
     if (me.unverified) { showVerify(me.email); return; }
+    if (!staff && why === "offline") { showGate("No signal: the app needs a connection the first time you sign in on this phone.", true); return; }
     if (!staff) { showGate(`${me.email} isn't on the Fungus Ranch staff list yet. Ask Claude to add you.`, true); return; }
     if (started) return; started = true;
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
@@ -129,6 +130,7 @@ function showVerify(email) {
 
 function wireSignIn() {
   const keep = $("#keepSignedIn");
+  try { const last = localStorage.getItem("frhq-last-email"); if (last && !$("#siEmail").value) $("#siEmail").value = last; } catch {}
   if (S.keepSignedIn) keep.checked = S.keepSignedIn();
   keep.onchange = () => S.keepSignedIn?.(keep.checked);
   const busy = async (btn, fn) => { const t = btn.textContent; btn.disabled = true; btn.textContent = "One moment…"; try { await fn(); } catch (e) { toast(e.message, 5000); } finally { btn.disabled = false; btn.textContent = t; } };

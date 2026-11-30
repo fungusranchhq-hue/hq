@@ -26,7 +26,11 @@ async function firebaseBackend() {
     import(`${base}/firebase-firestore.js`), import(`${base}/firebase-storage.js`),
   ]);
   const app = initializeApp(firebaseConfig);
-  const auth = A.getAuth(app);
+  // Save the sign-in in IndexedDB, with localStorage as a backup (iPhone home-screen apps sometimes lose IndexedDB).
+  let auth;
+  try {
+    auth = A.initializeAuth(app, { persistence: [A.indexedDBLocalPersistence, A.browserLocalPersistence], popupRedirectResolver: A.browserPopupRedirectResolver });
+  } catch (e) { console.warn("auth init", e); auth = A.getAuth(app); }
   // Offline: keep a copy of the data on the device (IndexedDB) so lists open with no signal,
   // and queue edits until the phone is back online.
   let db;
@@ -38,7 +42,7 @@ async function firebaseBackend() {
   }
   const KEEP = "frhq-keep-signed-in", STAFF = "frhq-staff-cache";
   const keep = () => { try { return localStorage.getItem(KEEP) !== "0"; } catch { return true; } };
-  const applyPersistence = () => A.setPersistence(auth, keep() ? A.browserLocalPersistence : A.browserSessionPersistence);
+  const applyPersistence = () => A.setPersistence(auth, keep() ? A.indexedDBLocalPersistence : A.browserSessionPersistence).catch(() => A.setPersistence(auth, A.browserLocalPersistence));
   // Don't block the UI on the server: offline writes resolve locally and sync later.
   const settle = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 4000))]);
   const friendly = (e) => new Error({
@@ -68,16 +72,21 @@ async function firebaseBackend() {
         if (!user) { me = null; return cb(null, null); }
         const email = (user.email || "").toLowerCase();
         if (!user.emailVerified) { me = { email, unverified: true }; return cb(me, null); }
-        let staff = null, cached = null;
+        let cached = null;
         try { cached = JSON.parse(localStorage.getItem(STAFF) || "null"); } catch {}
-        if (cached?.email === email) staff = cached.staff;   // instant + works offline
+        // Known staff on this device: open the app right away (works with no signal), then re-check quietly.
+        if (cached?.email === email && cached.staff) { me = { email, name: user.displayName || email, staff: cached.staff }; cb(me, cached.staff); }
         try {
-          const snap = await Promise.race([F.getDoc(F.doc(db, "staff", email)), new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 6000))]);
-          staff = snap.exists() ? snap.data() : null;
+          const snap = await Promise.race([F.getDoc(F.doc(db, "staff", email)), new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 8000))]);
+          const staff = snap.exists() ? snap.data() : null;
           try { localStorage.setItem(STAFF, JSON.stringify({ email, staff })); } catch {}
-        } catch (e) { console.warn("staff check (using saved copy):", e.message); }
-        me = { email, name: user.displayName || email, staff };
-        cb(me, staff);
+          const changed = !cached?.staff !== !staff || cached?.email !== email;
+          me = { email, name: user.displayName || email, staff };
+          if (changed || !cached?.staff) cb(me, staff);
+        } catch (e) {
+          console.warn("staff check (using saved copy):", e.message);
+          if (!(cached?.email === email && cached.staff)) { me = { email, name: user.displayName || email, staff: null }; cb(me, null, "offline"); }
+        }
       });
     },
     idToken() { return auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null); },
@@ -91,6 +100,7 @@ async function firebaseBackend() {
       try { return await p; } catch (e) { throw friendly(e); }
     },
     async signInEmail(email, password) {
+      try { localStorage.setItem("frhq-last-email", email.trim()); } catch {}
       try { await applyPersistence(); return await A.signInWithEmailAndPassword(auth, email.trim(), password); } catch (e) { throw friendly(e); }
     },
     async createLogin(email, password) {
