@@ -116,7 +116,8 @@ async function firebaseBackend() {
     },
     async save(coll, id, data) {
       const ref = id ? F.doc(db, coll, id) : F.doc(F.collection(db, coll));
-      const payload = { ...data, businessId: BID, updatedAt: F.serverTimestamp(), updatedBy: me?.email || null };
+      const isPublic = ["guides", "publicPickLists"].includes(coll); // readable without login: no staff emails
+      const payload = { ...data, businessId: BID, updatedAt: F.serverTimestamp(), ...(isPublic ? {} : { updatedBy: me?.email || null }) };
       if (!id) payload.createdAt = F.serverTimestamp();
       await settle(F.setDoc(ref, payload, { merge: true }));
       F.addDoc(F.collection(db, "auditLog"), {

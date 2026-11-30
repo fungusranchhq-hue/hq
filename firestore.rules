@@ -23,7 +23,7 @@ service cloud.firestore {
     }
 
     match /businesses/{businessId} {
-      allow read: if isStaff() && businessId == myBusiness();
+      allow read: if ownsExisting();
       allow update: if isStaff() && businessId == myBusiness()
                     && request.resource.data.businessId == businessId;
       allow create, delete: if false;
@@ -39,6 +39,22 @@ service cloud.firestore {
       allow read, delete: if bizColl(coll) && ownsExisting();
       allow create: if bizColl(coll) && ownsIncoming();
       allow update: if bizColl(coll) && ownsExisting() && ownsIncoming();
+    }
+
+    // Published pick list pages: anyone can read; staff of the business write.
+    match /publicPickLists/{week} {
+      allow read: if true;
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+      allow delete: if ownsExisting();
+    }
+    // Client order guides: the doc id is the client's unguessable token, so only single reads (no listing).
+    match /guides/{token} {
+      allow get: if token.size() >= 20;
+      allow list: if false;
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+      allow delete: if ownsExisting();
     }
 
     // Public opt-in form: anyone may create one well-formed sign-up. Nobody public may read.

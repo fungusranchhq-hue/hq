@@ -1,0 +1,14 @@
+.doc h2 { border-bottom: 2px solid var(--ink); padding-bottom: 4px; text-transform: uppercase; font-size: 15px; letter-spacing: .12em; color: var(--gold); }
+.cutoff { color: var(--gold); font-weight: 600; margin-top: -4px; }
+.hero { width: 100%; border-radius: 12px; margin: 10px 0; }
+.items { display: grid; gap: 0; }
+.item { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.item .nm { font-weight: 600; }
+.item .pr { font-weight: 700; white-space: nowrap; }
+.item .pr span { font-weight: 400; color: var(--muted); font-size: 14px; }
+.item .qty { width: 76px; padding: 8px; }
+.guide .item { grid-template-columns: 1fr auto; }
+.orderbar { position: sticky; bottom: 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--ink); color: #fff; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+details.order { border-bottom: 1px solid var(--line); padding: 8px 0; }
+details.order summary { display: flex; justify-content: space-between; cursor: pointer; font-weight: 600; }
+.ol { display: flex; justify-content: space-between; gap: 10px; font-size: 15px; color: var(--ink-soft); padding: 3px 0 3px 12px; }

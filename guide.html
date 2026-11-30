@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Orders · Fungus Ranch</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/public.css">
+</head>
+<body>
+<header class="site-head"><img src="assets/logo-light.png" alt="Fungus Ranch"></header>
+<main class="doc" id="main"><p class="fine">Loading your order history…</p></main>
+<footer class="site-foot">© 2026 Fungus Ranch LLC · <a href="./privacy.html">Privacy</a> · <a href="./picklist.html">This week's pick list</a></footer>
+<script type="module">
+import { publicDb, esc, money, fmt, ORDER_SMS } from "./js/public.js";
+const main = document.getElementById("main");
+const t = new URLSearchParams(location.search).get("t") || "";
+try {
+  if (t.length < 20) throw new Error("bad link");
+  const { F, db } = await publicDb();
+  const s = await F.getDoc(F.doc(db, "guides", t));
+  if (!s.exists()) throw new Error("missing");
+  const g = s.data();
+  const sms = (body) => `sms:${ORDER_SMS}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(body)}`;
+  main.innerHTML = `
+    <h1>${esc(g.clientName)}</h1>
+    <p class="fine">Your Fungus Ranch order guide · updated ${new Date(g.updatedAt).toLocaleDateString()}</p>
+    <h2>Your usual items</h2>
+    <div class="items">${(g.usual || []).map((u) => `<div class="item"><div><div class="nm">${esc(u.name)}</div><div class="fine">ordered ${u.times}× · last ${fmt(u.last)}</div></div>
+      <div class="pr">${u.thisWeek ? `${money(u.thisWeek.price)}<span>/${esc(u.thisWeek.unit)}</span>` : `<span class="fine">not on this week's list</span>`}</div></div>`).join("")}</div>
+    <p><a class="btn gold" href="${sms(`Reorder for ${g.clientName}:\n` + (g.usual || []).slice(0, 5).map((u) => "- " + u.name).join("\n"))}">Reorder by text</a> <a class="btn ghost" href="./picklist.html">See this week's full list</a></p>
+    <h2>Recent orders</h2>
+    ${(g.orders || []).map((o) => `<details class="order"><summary><span>${fmt(o.date)} · #${esc(o.number)}</span><span>${money(o.total)}</span></summary>
+      ${(o.lines || []).map((l) => `<div class="ol"><span>${esc(l.name)}${l.qty != null ? ` · ${+Number(l.qty).toFixed(2)} ${esc(l.unit)}` : ""}${l.price != null ? ` @ ${money(l.price)}` : ""}</span><span>${money(l.total)}</span></div>`).join("")}</details>`).join("") || "<p class='fine'>No orders yet.</p>"}
+    <p class="fine" style="margin-top:20px">This page is private to you. Questions about an order? Text (239) 810-1839.</p>`;
+} catch (e) {
+  console.warn(e);
+  main.innerHTML = `<h1>Order guide</h1><p>This link isn't working. Text (239) 810-1839 and we'll send you a fresh one.</p>`;
+}
+</script>
+</body>
+</html>

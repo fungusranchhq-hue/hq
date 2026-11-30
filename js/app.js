@@ -1,6 +1,7 @@
 // Fungus Ranch HQ — Phase 1: catalogue (products, aliases, suppliers) and clients.
 import { connect, subscribe, get, randomToken, syncState } from "./store.js";
 import { parseCSV, findHeaderRow, guessColumn } from "./csv.js";
+import { initViews2, renderDashboard, renderPickList, clientHistoryHtml, publishGuide } from "./views2.js";
 
 // ---------- tiny helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -79,6 +80,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#she
 
 async function guarded(btn, fn) {
   const label = btn?.textContent; if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+  if (!btn) { try { await fn(); } catch (e) { console.error(e); toast("Couldn't save: " + (e.code || e.message)); } return; }
   try { await fn(); } catch (e) { console.error(e); toast("Couldn't save: " + (e.code || e.message)); }
   finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
 }
@@ -97,9 +99,10 @@ async function guarded(btn, fn) {
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
-    ["products", "productAliases", "suppliers", "clients"].forEach((c) => S.watch(c));
+    initViews2({ $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias });
+    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses"].forEach((c) => S.watch(c));
     S.watch("optInRequests", [["status", "==", "new"]]);
-    ["products", "productAliases", "suppliers", "clients", "optInRequests"].forEach((c) => subscribe(c, () => { render(); updateOffline(); }));
+    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
     subscribe("optInRequests", (rows) => { const n = rows.filter((r) => r.status === "new").length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; });
     const t = (location.hash || "").slice(1); if (t) TAB = t;
     render();
@@ -155,6 +158,9 @@ $("#tabs").addEventListener("click", (e) => {
   TAB = b.dataset.tab; history.replaceState(null, "", "#" + TAB); render(true);
 });
 
+// Many collections stream in at once: coalesce re-renders, and don't redraw under an open sheet's inputs.
+let rq = false;
+function scheduleRender() { if (rq) return; rq = true; requestAnimationFrame(() => { rq = false; render(); }); }
 function render(scrollTop = false) {
   if (!ME || $("#view").hidden) return;
   $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === TAB));
@@ -162,7 +168,7 @@ function render(scrollTop = false) {
   // keep focus + caret in the search box across live re-renders
   const active = document.activeElement; const focusId = active && view.contains(active) ? active.id : null;
   const caret = focusId && active.selectionStart;
-  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
+  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, dashboard: renderDashboard, picklist: renderPickList, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
   if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
   if (scrollTop) window.scrollTo(0, 0);
 }
@@ -460,7 +466,6 @@ function editClient(id) {
     if (st === "opted-out") return `<div class="kv"><span class="pill bad">opted out</span> ${o.at ? new Date(o.at).toLocaleDateString() : ""} ${esc(o.method || "")}</div>`;
     return `<div class="kv"><span class="pill warn">no consent on file</span></div>`;
   };
-  const guideUrl = c.orderGuideToken ? new URL(`guide.html?t=${c.orderGuideToken}`, location.href).href : "";
   openSheet(id ? (c.businessName || c.contactName || "Client") : "Quick add client", `
     <form id="cf">
       <div class="field"><label>Restaurant / business</label><input name="businessName" type="text" autocomplete="organization" value="${esc(c.businessName || "")}"></div>
@@ -478,8 +483,9 @@ function editClient(id) {
       <div class="check" id="consentRow"><input type="checkbox" id="cConsent"><label for="cConsent" id="consentLabel"></label></div>
 
       <div class="field"><label>Notes</label><textarea name="notes" rows="2">${esc(c.notes || "")}</textarea></div>
-      ${id ? `<div class="fine">${c.quickbooksName ? `QuickBooks: ${esc(c.quickbooksName)} · ` : ""}${guideUrl ? `Order guide link: <a href="${esc(guideUrl)}" target="_blank">${esc(guideUrl.replace(/^https?:\/\//, ""))}</a> (live in Phase 6)` : ""}</div>
+      ${id ? `<div class="fine">${c.quickbooksName ? `QuickBooks: ${esc(c.quickbooksName)} · ` : ""}</div>
       <div class="check"><input type="checkbox" id="cActive" name="active" ${c.active !== false ? "checked" : ""}><label for="cActive">Active client</label></div>` : ""}
+      ${id ? clientHistoryHtml(id) : ""}
       <div class="actions">
         ${id ? `<button type="button" class="btn danger small" id="delClient">Delete</button>` : ""}
         <div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="saveClient">${id ? "Save" : "Save & sign up"}</button></div>
@@ -509,6 +515,13 @@ function editClient(id) {
       await S.save("clients", id, { optIn: { ...c.optIn, [ch]: { ...(c.optIn?.[ch] || {}), status: "opted-out", at: todayISO(), method: "manual", by: ME.email } } });
       closeSheet(); toast("Opt-out recorded");
     }));
+    const sg = $("#shareGuide", body);
+    if (sg) sg.onclick = () => guarded(sg, async () => {
+      if (!c.orderGuideToken) { c.orderGuideToken = randomToken(); await S.save("clients", id, { orderGuideToken: c.orderGuideToken }); }
+      const url = await publishGuide(c);
+      try { await navigator.clipboard.writeText(url); } catch {}
+      $("#guideMsg", body).innerHTML = `Link copied: <a href="${esc(url)}" target="_blank">open</a>. Text it to the chef; it updates each time you tap this.`;
+    });
     if (id) $("#delClient", body).onclick = async () => {
       if (!await ask(`Delete ${c.businessName || c.contactName}? This removes their consent record too. Untick "Active client" instead if you just want to hide them.`)) return;
       await S.remove("clients", id); closeSheet(); toast("Client deleted");

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pick List · Fungus Ranch</title>
+<meta name="description" content="This week's fresh truffles, mushrooms and specialty items from Fungus Ranch.">
+<link rel="icon" href="assets/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/public.css">
+</head>
+<body>
+<header class="site-head"><img src="assets/logo-light.png" alt="Fungus Ranch"></header>
+<main class="doc" id="main"><p class="fine">Loading this week's list…</p></main>
+<div id="orderBar" class="orderbar" hidden><span id="orderCount"></span><a id="orderBtn" class="btn gold" href="#">Text my order</a></div>
+<footer class="site-foot">© 2026 Fungus Ranch LLC · <a href="./privacy.html">Privacy</a> · <a href="./sms-terms.html">SMS terms</a> · <a href="./join.html">Get the pick list</a></footer>
+<script type="module">
+import { publicDb, esc, money, fmt, ORDER_SMS } from "./js/public.js";
+const main = document.getElementById("main");
+const SECTIONS = [["truffles", "Truffles"], ["mushrooms", "Mushrooms"], ["specialty", "Specialty"], ["other", "Also available"]];
+try {
+  const { F, db } = await publicDb();
+  const w = new URLSearchParams(location.search).get("w");
+  let pl;
+  if (w) { const s = await F.getDoc(F.doc(db, "publicPickLists", w)); pl = s.exists() ? s.data() : null; }
+  else { const q = await F.getDocs(F.query(F.collection(db, "publicPickLists"), F.orderBy("week", "desc"), F.limit(1))); pl = q.docs[0]?.data(); }
+  if (!pl) throw new Error("none");
+  const items = pl.items || [];
+  const feat = items.find((i) => i.featured && i.photo);
+  main.innerHTML = `
+    <h1>This week's pick list</h1>
+    <p class="cutoff">Order by ${fmt(pl.cutoff)} · Delivery ${fmt(pl.deliveryDate)}</p>
+    ${pl.intro ? `<p>${esc(pl.intro).replace(/\n/g, "<br>")}</p>` : ""}
+    ${feat ? `<img class="hero" src="${esc(feat.photo)}" alt="${esc(feat.name)}">` : ""}
+    ${SECTIONS.map(([id, label]) => { const rows = items.filter((i) => (i.category || "other") === id); return rows.length ? `<h2>${label}</h2><div class="items">${rows.map((i, n) => `
+      <div class="item"><div><div class="nm">${i.featured ? "★ " : ""}${esc(i.name)}</div>${i.note ? `<div class="fine">${esc(i.note)}</div>` : ""}</div>
+      <div class="pr">${money(i.price)}<span>/${esc(i.unit)}</span></div>
+      <input class="qty" type="number" min="0" step="0.5" inputmode="decimal" placeholder="Qty" aria-label="Quantity of ${esc(i.name)} in ${esc(i.unit)}" data-name="${esc(i.name)}" data-unit="${esc(i.unit)}"></div>`).join("")}</div>` : ""; }).join("")}
+    <p class="fine" style="margin-top:20px">Enter quantities and tap <b>Text my order</b>, or just text or call (239) 810-1839. Orders are confirmed by Allen; nothing is charged here.</p>`;
+  const bar = document.getElementById("orderBar");
+  const update = () => {
+    const lines = [...document.querySelectorAll(".qty")].filter((q) => Number(q.value) > 0).map((q) => `${q.value} ${q.dataset.unit} ${q.dataset.name}`);
+    bar.hidden = !lines.length;
+    document.getElementById("orderCount").textContent = `${lines.length} item${lines.length === 1 ? "" : "s"}`;
+    const body = `Order for delivery ${fmt(pl.deliveryDate)}:\n${lines.join("\n")}\n\nFrom: `;
+    document.getElementById("orderBtn").href = `sms:${ORDER_SMS}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(body)}`;
+  };
+  document.querySelectorAll(".qty").forEach((q) => (q.oninput = update));
+} catch (e) {
+  console.warn(e);
+  main.innerHTML = `<h1>Pick list</h1><p>This week's list isn't up yet. Text (239) 810-1839 to ask what's in, or <a href="./join.html">sign up</a> to get it every Tuesday.</p>`;
+}
+</script>
+</body>
+</html>
