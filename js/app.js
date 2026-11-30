@@ -1,5 +1,5 @@
 // Fungus Ranch HQ — Phase 1: catalogue (products, aliases, suppliers) and clients.
-import { connect, subscribe, get, randomToken } from "./store.js";
+import { connect, subscribe, get, randomToken, syncState } from "./store.js";
 import { parseCSV, findHeaderRow, guessColumn } from "./csv.js";
 
 // ---------- tiny helpers ----------
@@ -86,18 +86,20 @@ async function guarded(btn, fn) {
 // ---------- boot ----------
 (async function boot() {
   S = await connect();
-  $("#signIn").onclick = () => S.signIn().catch((e) => toast(e.message));
-  $("#signOut").onclick = () => S.signOut();
+  wireSignIn();
+  let started = false;
   S.onAuth((me, staff) => {
     ME = me;
-    if (!me) { showGate("Sign in with your Google account."); return; }
+    if (!me) { started = false; showGate("Sign in to continue."); return; }
+    if (me.unverified) { showVerify(me.email); return; }
     if (!staff) { showGate(`${me.email} isn't on the Fungus Ranch staff list yet. Ask Claude to add you.`, true); return; }
+    if (started) return; started = true;
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
     ["products", "productAliases", "suppliers", "clients"].forEach((c) => S.watch(c));
     S.watch("optInRequests", [["status", "==", "new"]]);
-    ["products", "productAliases", "suppliers", "clients", "optInRequests"].forEach((c) => subscribe(c, () => render()));
+    ["products", "productAliases", "suppliers", "clients", "optInRequests"].forEach((c) => subscribe(c, () => { render(); updateOffline(); }));
     subscribe("optInRequests", (rows) => { const n = rows.filter((r) => r.status === "new").length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; });
     const t = (location.hash || "").slice(1); if (t) TAB = t;
     render();
@@ -107,9 +109,46 @@ async function guarded(btn, fn) {
 function showGate(text, signedIn = false) {
   $("#gate").hidden = false; $("#view").hidden = true; $("#tabs").hidden = true;
   $("#gateText").textContent = text;
-  $("#signIn").hidden = signedIn; $("#signOut").hidden = !signedIn;
+  $("#signInBox").hidden = signedIn; $("#verifyBox").hidden = true; $("#signOut").hidden = !signedIn;
   $("#who").textContent = ME?.email || "";
 }
+function showVerify(email) {
+  showGate(`Almost there: confirm ${email}.`, true);
+  $("#verifyBox").hidden = false;
+}
+
+function wireSignIn() {
+  const keep = $("#keepSignedIn");
+  if (S.keepSignedIn) keep.checked = S.keepSignedIn();
+  keep.onchange = () => S.keepSignedIn?.(keep.checked);
+  const busy = async (btn, fn) => { const t = btn.textContent; btn.disabled = true; btn.textContent = "One moment…"; try { await fn(); } catch (e) { toast(e.message, 5000); } finally { btn.disabled = false; btn.textContent = t; } };
+  $("#signIn").onclick = () => { S.keepSignedIn?.(keep.checked); S.signIn().catch((e) => toast(e.message, 5000)); };
+  $("#signOut").onclick = () => S.signOut();
+  $("#emailForm").onsubmit = (e) => { e.preventDefault(); busy($("#siBtn"), () => S.signInEmail($("#siEmail").value, $("#siPass").value)); };
+  $("#siForgot").onclick = () => {
+    const email = $("#siEmail").value.trim();
+    if (!email) return toast("Type your email above first");
+    busy($("#siForgot"), async () => { await S.resetPassword(email); toast("Check your email for a link to set your password", 6000); });
+  };
+  $("#siCreate").onclick = () => {
+    const email = $("#siEmail").value.trim(), pw = $("#siPass").value;
+    if (!email || pw.length < 8) return toast("Type your email and a password (8+ characters) above, then tap this again", 6000);
+    busy($("#siCreate"), async () => { await S.createLogin(email, pw); toast("Check your email to confirm it's you", 6000); });
+  };
+  $("#verifyDone").onclick = () => busy($("#verifyDone"), () => S.reloadUser());
+  $("#verifyResend").onclick = () => busy($("#verifyResend"), async () => { await S.resendVerification(); toast("Sent again"); });
+}
+
+// Offline banner: the app keeps working from the copy saved on this device.
+function updateOffline() {
+  const el = $("#offline"); if (!el) return;
+  const st = syncState();
+  if (!navigator.onLine) { el.textContent = "Offline: showing data saved on this phone. Changes will sync when you're back online."; el.hidden = false; }
+  else if (st.pending) { el.textContent = "Syncing changes…"; el.hidden = false; }
+  else el.hidden = true;
+}
+addEventListener("online", updateOffline); addEventListener("offline", updateOffline);
+setInterval(updateOffline, 3000);
 
 $("#tabs").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-tab]"); if (!b) return;

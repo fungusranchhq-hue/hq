@@ -90,3 +90,14 @@ table.map td, table.map th { padding: 6px 8px; border-bottom: 1px solid var(--li
 .ask-card p { margin: 0 0 18px; font-size: 16px; line-height: 1.5; }
 .ask-actions { display: flex; gap: 10px; justify-content: flex-end; }
 .btn.danger-solid { background: var(--bad); border-color: var(--bad); color: #fff; }
+
+.signin { max-width: 340px; margin: 18px auto 0; display: grid; gap: 10px; }
+.signin form { display: grid; gap: 8px; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 6px 0; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.si-links { font-size: 14px; color: var(--muted); }
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--gold-deep); cursor: pointer; text-decoration: underline; }
+.keep { display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 14px; color: var(--ink-soft); }
+.keep input { width: 18px; height: 18px; accent-color: var(--ink); }
+#verifyBox { max-width: 340px; margin: 16px auto 0; display: grid; gap: 10px; }
+.offline { position: sticky; top: 0; z-index: 30; background: #fff4d6; color: #5c4400; font-size: 13px; text-align: center; padding: 6px 12px; }

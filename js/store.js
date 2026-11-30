@@ -8,6 +8,8 @@ export const COLLS = ["products", "productAliases", "suppliers", "clients", "opt
 
 const listeners = {}; // coll -> Set(cb)
 const cache = {};     // coll -> array
+const pending = {}, fromCache = {};
+export const syncState = () => ({ pending: Object.values(pending).some(Boolean), fromCache: Object.values(fromCache).some(Boolean) });
 function emit(coll) { (listeners[coll] || new Set()).forEach((cb) => cb(cache[coll] || [])); }
 
 export function randomToken(n = 24) {
@@ -25,11 +27,39 @@ async function firebaseBackend() {
   ]);
   const app = initializeApp(firebaseConfig);
   const auth = A.getAuth(app);
-  const db = F.getFirestore(app, DATABASE_ID);
+  // Offline: keep a copy of the data on the device (IndexedDB) so lists open with no signal,
+  // and queue edits until the phone is back online.
+  let db;
+  try {
+    db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }, DATABASE_ID);
+  } catch (e) {
+    console.warn("offline cache unavailable", e);
+    db = F.getFirestore(app, DATABASE_ID);
+  }
+  const KEEP = "frhq-keep-signed-in", STAFF = "frhq-staff-cache";
+  const keep = () => { try { return localStorage.getItem(KEEP) !== "0"; } catch { return true; } };
+  const applyPersistence = () => A.setPersistence(auth, keep() ? A.browserLocalPersistence : A.browserSessionPersistence);
+  // Don't block the UI on the server: offline writes resolve locally and sync later.
+  const settle = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 4000))]);
+  const friendly = (e) => new Error({
+    "auth/operation-not-allowed": "That sign-in method isn't turned on yet.",
+    "auth/unauthorized-domain": "This web address isn't allowed to sign in yet.",
+    "auth/popup-closed-by-user": "Sign-in window was closed.",
+    "auth/popup-blocked": "This browser blocked the Google window. Use email sign-in below.",
+    "auth/operation-not-supported-in-this-environment": "Google sign-in doesn't work in this app view. Use email sign-in below.",
+    "auth/cancelled-popup-request": "Sign-in was interrupted. Try again.",
+    "auth/network-request-failed": "No connection. Signing in needs signal the first time.",
+    "auth/invalid-credential": "Email or password is wrong.",
+    "auth/wrong-password": "Email or password is wrong.",
+    "auth/user-not-found": "No login for that email yet. Tap \"First time? Create a password\".",
+    "auth/email-already-in-use": "That email already has a login. Sign in, or tap \"Forgot password\".",
+    "auth/weak-password": "Use at least 8 characters.",
+    "auth/invalid-email": "That email doesn't look right.",
+    "auth/too-many-requests": "Too many tries. Wait a minute and try again.",
+  }[e.code] || e.message);
   const storage = STORAGE_ENABLED ? S.getStorage(app) : null;
   let me = null;
   const unsubs = [];
-  A.getRedirectResult(auth).catch((e) => console.warn("redirect sign-in:", e.code));
 
   return {
     demo: false,
@@ -37,37 +67,49 @@ async function firebaseBackend() {
       A.onAuthStateChanged(auth, async (user) => {
         if (!user) { me = null; return cb(null, null); }
         const email = (user.email || "").toLowerCase();
-        let staff = null;
+        if (!user.emailVerified) { me = { email, unverified: true }; return cb(me, null); }
+        let staff = null, cached = null;
+        try { cached = JSON.parse(localStorage.getItem(STAFF) || "null"); } catch {}
+        if (cached?.email === email) staff = cached.staff;   // instant + works offline
         try {
-          const snap = await F.getDoc(F.doc(db, "staff", email));
+          const snap = await Promise.race([F.getDoc(F.doc(db, "staff", email)), new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 6000))]);
           staff = snap.exists() ? snap.data() : null;
-        } catch (e) { console.warn(e); }
+          try { localStorage.setItem(STAFF, JSON.stringify({ email, staff })); } catch {}
+        } catch (e) { console.warn("staff check (using saved copy):", e.message); }
         me = { email, name: user.displayName || email, staff };
         cb(me, staff);
       });
     },
+    keepSignedIn(v) { if (v === undefined) return keep(); try { localStorage.setItem(KEEP, v ? "1" : "0"); } catch {} },
     async signIn() {
+      // Pop-up only. Redirect sign-in loops on iPhones because the auth page is on a different domain.
       const provider = new A.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: "select_account" });
-      try { return await A.signInWithPopup(auth, provider); }
-      catch (e) {
-        // Phones and embedded browsers often block pop-ups: fall back to a full-page redirect.
-        if (["auth/popup-blocked", "auth/operation-not-supported-in-this-environment", "auth/cancelled-popup-request"].includes(e.code)) {
-          return A.signInWithRedirect(auth, provider);
-        }
-        const friendly = {
-          "auth/operation-not-allowed": "Google sign-in isn't turned on in Firebase yet.",
-          "auth/unauthorized-domain": "This web address isn't allowed to sign in yet.",
-          "auth/popup-closed-by-user": "Sign-in window was closed.",
-          "auth/network-request-failed": "No connection. Try again.",
-        }[e.code];
-        throw new Error(friendly || e.message);
-      }
+      const p = A.signInWithPopup(auth, provider); // must start synchronously inside the tap
+      applyPersistence().catch(() => {});
+      try { return await p; } catch (e) { throw friendly(e); }
     },
-    signOut() { unsubs.splice(0).forEach((u) => u()); return A.signOut(auth); },
+    async signInEmail(email, password) {
+      try { await applyPersistence(); return await A.signInWithEmailAndPassword(auth, email.trim(), password); } catch (e) { throw friendly(e); }
+    },
+    async createLogin(email, password) {
+      try {
+        await applyPersistence();
+        const cred = await A.createUserWithEmailAndPassword(auth, email.trim(), password);
+        await A.sendEmailVerification(cred.user, { url: location.href.split("#")[0] });
+        return cred;
+      } catch (e) { throw friendly(e); }
+    },
+    async resetPassword(email) {
+      try { await A.sendPasswordResetEmail(auth, email.trim(), { url: location.href.split("#")[0] }); } catch (e) { throw friendly(e); }
+    },
+    async resendVerification() { if (auth.currentUser) await A.sendEmailVerification(auth.currentUser, { url: location.href.split("#")[0] }); },
+    async reloadUser() { if (auth.currentUser) { await A.reload(auth.currentUser); await auth.currentUser.getIdToken(true); location.reload(); } },
+    signOut() { unsubs.splice(0).forEach((u) => u()); try { localStorage.removeItem(STAFF); } catch {} return A.signOut(auth); },
     watch(coll, extra = []) {
       const q = F.query(F.collection(db, coll), F.where("businessId", "==", BID), ...extra.map(([f, op, val]) => F.where(f, op, val)));
-      unsubs.push(F.onSnapshot(q, (snap) => {
+      unsubs.push(F.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
+        pending[coll] = snap.metadata.hasPendingWrites; fromCache[coll] = snap.metadata.fromCache;
         cache[coll] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         emit(coll);
       }, (err) => console.error(coll, err)));
@@ -76,7 +118,7 @@ async function firebaseBackend() {
       const ref = id ? F.doc(db, coll, id) : F.doc(F.collection(db, coll));
       const payload = { ...data, businessId: BID, updatedAt: F.serverTimestamp(), updatedBy: me?.email || null };
       if (!id) payload.createdAt = F.serverTimestamp();
-      await F.setDoc(ref, payload, { merge: true });
+      await settle(F.setDoc(ref, payload, { merge: true }));
       F.addDoc(F.collection(db, "auditLog"), {
         businessId: BID, coll, docId: ref.id, action: id ? "update" : "create",
         by: me?.email || null, at: F.serverTimestamp(), fields: Object.keys(data),
@@ -93,13 +135,13 @@ async function firebaseBackend() {
           batch.set(ref, { ...r.data, businessId: BID, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp(), updatedBy: me?.email || null }, { merge: true });
           ids.push(ref.id);
         }
-        await batch.commit();
+        await settle(batch.commit());
       }
       F.addDoc(F.collection(db, "auditLog"), { businessId: BID, coll, action: "bulk-import", count: rows.length, by: me?.email || null, at: F.serverTimestamp() }).catch(() => {});
       return ids;
     },
     async remove(coll, id) {
-      await F.deleteDoc(F.doc(db, coll, id));
+      await settle(F.deleteDoc(F.doc(db, coll, id)));
       F.addDoc(F.collection(db, "auditLog"), { businessId: BID, coll, docId: id, action: "delete", by: me?.email || null, at: F.serverTimestamp() }).catch(() => {});
     },
     async upload(path, file) {
