@@ -225,3 +225,9 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .wf-rows > div { display: flex; justify-content: space-between; gap: 10px; }
 .wf-rows .neg, .neg { color: var(--bad); }
 .sw.o { background: #111; } .sw.s { background: var(--gold); } .sw.l { background: var(--ok); }
+
+.pay-card.month { border-width: 2px; }
+.big-pull { display: flex; justify-content: space-between; align-items: baseline; margin: 6px 0 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.big-pull span { font-weight: 600; } .big-pull b { font-size: 28px; }
+.legend { flex-wrap: wrap; gap: 6px 14px; }
+.legend span { white-space: nowrap; }

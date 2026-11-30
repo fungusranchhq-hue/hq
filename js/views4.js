@@ -4,7 +4,7 @@ import { enrichedLines, summarize } from "./views2.js";
 
 let X;
 export function initViews4(ctx) { X = ctx; }
-const UI = { range: "12w" };
+const UI = { range: "12w", month: null };
 
 const iso = (d) => d.toISOString().slice(0, 10);
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -27,6 +27,12 @@ export function renderPayroll(view) {
   const today = new Date(); today.setHours(12, 0, 0, 0);
   const thisMon = monday(today);
   const startMon = UI.range === "ytd" ? monday(new Date(today.getFullYear(), 0, 1, 12)) : UI.range === "26w" ? addDays(thisMon, -7 * 25) : addDays(thisMon, -7 * 11);
+  const weekOf = (m) => {
+    const a = iso(m), b = iso(addDays(m, 6));
+    const s = summarize(lines.filter((l) => l.date >= a && l.date <= b));
+    const net = s.gp - ohWk;
+    return { id: a, a, b, s, net, excess: Math.max(0, net), toSalary: Math.min(Math.max(0, net), drawWk), taken: draws.get(a)?.amount ?? null, current: a === iso(thisMon) };
+  };
   const weeks = [];
   for (let m = new Date(startMon); m <= thisMon; m = addDays(m, 7)) {
     const a = iso(m), b = iso(addDays(m, 6));
@@ -51,6 +57,21 @@ export function renderPayroll(view) {
   const needMo = overheadMo + drawMo;
   const mPct = Math.max(0, Math.min(1, mtd.gp / needMo));
   const lowCoverage = weeks.some((w) => w.s.revenue && w.s.coverage < 0.95);
+
+  // ---- month: pay weeks (Mon–Sun) that START in the month, pooled together ----
+  const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  const months = []; for (let i = 0; i < 12; i++) { const d = new Date(today.getFullYear(), today.getMonth() - i, 1, 12); months.push({ key: monthKey(d), d }); }
+  if (!UI.month) UI.month = monthKey(today);
+  const mSel = months.find((m) => m.key === UI.month) || months[0];
+  const mWeeks = [];
+  for (let m = monday(mSel.d); m <= thisMon; m = addDays(m, 7)) { if (monthKey(m) === mSel.key) mWeeks.push(weekOf(m)); else if (m > mSel.d) break; }
+  let cNet = 0, cDrawn = 0, cTarget = 0;
+  mWeeks.forEach((w) => { cNet += w.net; cDrawn += w.taken || 0; cTarget += drawWk; w.cNet = cNet; w.cDrawn = cDrawn; w.cTarget = cTarget;
+    w.canPull = Math.max(0, cNet - cDrawn); w.behind = Math.max(0, cTarget - cDrawn); });
+  const mGp = mWeeks.reduce((t, w) => t + w.s.gp, 0), mOh = ohWk * mWeeks.length;
+  const mEnd = mWeeks.length ? mWeeks[mWeeks.length - 1] : null;
+  const canPullNow = mEnd ? mEnd.canPull : 0, behind = mEnd ? mEnd.behind : 0;
+  const monthName = mSel.d.toLocaleDateString(undefined, { month: "long", year: mSel.d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
 
   // one stacked bar: overhead (dark) → salary (red) → left over (green), scaled to the week's target + extra
   const bar = (w) => {
@@ -81,12 +102,31 @@ export function renderPayroll(view) {
     <div class="pay-cards">
       <div class="pay-card ${cur.toSalary >= drawWk ? "ok" : ""}"><div class="kl">This week so far <span class="fine">· day ${Math.min(daysIn, 7)} of 7</span></div>${bar(cur)}${breakdown(cur)}</div>
       ${last ? `<div class="pay-card ${last.toSalary >= drawWk ? "ok" : ""}"><div class="kl">Last week <span class="fine">· ${fmt(last.a)}</span></div>${bar(last)}${breakdown(last)}</div>` : ""}
+      <div class="pay-card month ${behind > 0 ? "" : "ok"}"><div class="kl">${esc(monthName)} <span class="fine">· ${mWeeks.length} pay week${mWeeks.length === 1 ? "" : "s"} so far</span></div>
+        <div class="big-pull"><span>Can pull now</span><b>${money(canPullNow)}</b></div>
+        <div class="wf-rows">
+          <div><span>Gross profit</span><b>${money(mGp)}</b></div>
+          <div><span><i class="sw o"></i>Overhead (${mWeeks.length} × ${money(ohWk)})</span><b>−${money(mOh)}</b></div>
+          <div><span>Available for salary</span><b class="${mGp - mOh < 0 ? "neg" : ""}">${money(mGp - mOh)}</b></div>
+          <div><span>Already drawn</span><b>−${money(mEnd?.cDrawn || 0)}</b></div>
+          <div><span><i class="sw s"></i>Salary so far (${mWeeks.length} × ${money(drawWk)})</span><b>${money(mEnd?.cTarget || 0)}</b></div>
+          <div><span>Behind on salary (catch-up)</span><b class="${behind > 0 ? "neg" : ""}">${money(behind)}</b></div>
+          ${mEnd && mEnd.cDrawn > 0 && mEnd.cNet - mEnd.cDrawn < 0 ? `<div><span>Drawn ahead of profit</span><b class="neg">${money(mEnd.cDrawn - mEnd.cNet)}</b></div>` : ""}
+        </div>
+        <p class="fine" style="margin:8px 0 0">${behind <= 0 ? "You're caught up on salary this month." : canPullNow >= behind ? `This month has earned enough to catch up the full ${money(behind)}.` : canPullNow > 0 ? `You can pull ${money(canPullNow)} now; ${money(behind - canPullNow)} more catches up once sales come in.` : `Nothing to pull yet. A good week will make up the ${money(behind)}.`}</p></div>
     </div>
     <div class="legend"><span><i class="sw o"></i>Overhead</span><span><i class="sw s"></i>Salary</span><span><i class="sw l"></i>Left over</span><span>│ marks: overhead covered, full salary</span></div>
 
-    <div class="section-title">${today.toLocaleDateString(undefined, { month: "long" })} so far</div>
-    <div class="goal"><div class="goal-bar"><div style="width:${mPct * 100}%"></div></div>
-      <div class="kv"><b>${money(mtd.gp)}</b> gross profit of about <b>${money(needMo)}</b> needed this month for overhead and a full weekly salary · ${Math.round(mPct * 100)}%</div></div>
+    <div class="section-title">Month running total
+      <select id="payMonth" style="width:auto;margin-left:8px">${months.map((m) => `<option value="${m.key}" ${m.key === mSel.key ? "selected" : ""}>${m.d.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</option>`).join("")}</select></div>
+    <div class="tbl"><table>
+      <tr><th>Pay week</th><th class="n">Gross profit</th><th class="n">After overhead</th><th class="n">Drew</th><th class="n">Can pull (running)</th><th class="n">Behind on salary</th></tr>
+      ${mWeeks.map((w) => `<tr class="${w.current ? "cur" : ""}"><td>${fmt(w.a)}–${fmt(w.b)}</td><td class="n">${money(w.s.gp)}</td>
+        <td class="n ${w.net < 0 ? "neg" : ""}">${w.net < 0 ? "−" + money(-w.net) : money(w.net)}</td><td class="n">${w.taken ? money(w.taken) : "—"}</td>
+        <td class="n"><b>${money(w.canPull)}</b></td><td class="n ${w.behind > 0 ? "neg" : ""}">${money(w.behind)}</td></tr>`).join("") || `<tr><td colspan="6" class="fine">No pay weeks in this month yet.</td></tr>`}
+      ${mWeeks.length ? `<tr class="tot"><td>Month</td><td class="n">${money(mGp)}</td><td class="n">${money(mGp - mOh)}</td><td class="n">${money(mEnd.cDrawn)}</td><td class="n">${money(canPullNow)}</td><td class="n">${money(behind)}</td></tr>` : ""}
+    </table></div>
+    <p class="fine">Pay weeks run Monday–Sunday and count toward the month they start in. Within a month, slow weeks and strong weeks are pooled: "Can pull" is everything earned after overhead minus what you've drawn, and "Behind on salary" is how far you are from ${money(drawWk)} a week. Log what you take in the Drew column below.</p>
 
     <div class="section-title">Week by week
       <select id="payRange" style="width:auto;margin-left:8px">${[["12w", "Last 12 weeks"], ["26w", "Last 26 weeks"], ["ytd", "This year"]].map(([v, l]) => `<option value="${v}" ${v === UI.range ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -109,6 +149,7 @@ export function renderPayroll(view) {
   saveNum("overheadAmount", X.$("#ohAmt", view)); savePer("overheadPeriod", X.$("#ohPer", view));
   saveNum("drawAmount", X.$("#drAmt", view)); savePer("drawPeriod", X.$("#drPer", view));
   X.$("#payRange", view).onchange = (e) => { UI.range = e.target.value; X.render(); };
+  X.$("#payMonth", view).onchange = (e) => { UI.month = e.target.value; X.render(); };
   X.$$(".drew", view).forEach((inp) => {
     let t;
     inp.oninput = () => { clearTimeout(t); t = setTimeout(() => {
