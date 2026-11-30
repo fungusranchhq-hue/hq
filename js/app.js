@@ -129,6 +129,14 @@ function showVerify(email) {
 }
 
 function wireSignIn() {
+  // Google sign-in can't finish inside the iPhone home-screen app or in-app browsers (Messages, Gmail…):
+  // its window opens in a separate Safari that can't hand the sign-in back. Offer email there instead.
+  const ua = navigator.userAgent, iOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const inApp = iOS && (navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches || !/Safari\//.test(ua) || /CriOS|FxiOS|GSA|FBAN|Instagram/.test(ua));
+  if (inApp) {
+    $("#signIn").hidden = true; const or = $(".or"); if (or) or.hidden = true;
+    $("#gateText").insertAdjacentHTML("afterend", `<p class="fine" id="iosNote">On iPhone, sign in with your email and password. (Forgot it? Type your email and tap "Forgot or set password".)</p>`);
+  }
   const keep = $("#keepSignedIn");
   try { const last = localStorage.getItem("frhq-last-email"); if (last && !$("#siEmail").value) $("#siEmail").value = last; } catch {}
   if (S.keepSignedIn) keep.checked = S.keepSignedIn();
