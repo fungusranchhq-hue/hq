@@ -57,6 +57,22 @@ function openSheet(title, html, mount) {
   document.body.style.overflow = "hidden";
   mount && mount($("#sheetBody"));
 }
+// In-app yes/no dialog. Browser confirm() is blocked in some embedded browsers and always returns false there.
+function ask(message, { yes = "Yes", no = "Cancel", danger = /delete|remove|dismiss/i.test(message) } = {}) {
+  return new Promise((resolve) => {
+    const d = $("#ask");
+    $("#askText").textContent = message;
+    const y = $("#askYes"), n = $("#askNo");
+    y.textContent = /^delete/i.test(message) ? "Delete" : yes; n.textContent = no;
+    y.className = "btn" + (danger ? " danger-solid" : "");
+    const done = (v) => { d.hidden = true; y.onclick = n.onclick = d.onclick = null; document.removeEventListener("keydown", key); resolve(v); };
+    const key = (e) => { if (e.key === "Escape") { e.stopImmediatePropagation(); done(false); } if (e.key === "Enter") { e.preventDefault(); done(true); } };
+    y.onclick = () => done(true); n.onclick = () => done(false);
+    d.onclick = (e) => { if (e.target === d) done(false); };
+    document.addEventListener("keydown", key, true);
+    d.hidden = false; y.focus();
+  });
+}
 function closeSheet() { $("#sheet").hidden = true; $("#sheetBody").innerHTML = ""; document.body.style.overflow = ""; }
 $("#sheet").addEventListener("click", (e) => { if (e.target.id === "sheet" || e.target.matches("[data-close]")) closeSheet(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
@@ -250,7 +266,7 @@ function editProduct(id) {
         chips.insertAdjacentHTML("beforeend", ` <span class="pill">${esc(text)}</span>`);
       });
       $("#delProduct", body).onclick = async () => {
-        if (!confirm(`Delete "${p.name}"? Its aliases will be deleted too. (To just hide it, untick Active instead.)`)) return;
+        if (!await ask(`Delete "${p.name}"? Its aliases will be deleted too. (To just hide it, untick Active instead.)`)) return;
         for (const a of get("productAliases").filter((a) => a.productId === id)) await S.remove("productAliases", a.id);
         await S.remove("products", id); closeSheet(); toast("Product deleted");
       };
@@ -260,7 +276,7 @@ function editProduct(id) {
       guarded($("#saveProduct", body), async () => {
         const name = f.name.value.trim(); if (!name) return toast("Name is required");
         const dupe = get("products").find((x) => x.id !== id && norm(x.name) === norm(name));
-        if (dupe && !confirm(`There's already a product called "${dupe.name}". Save anyway?`)) return;
+        if (dupe && !await ask(`There's already a product called "${dupe.name}". Save anyway?`)) return;
         const data = {
           name, category: f.category.value,
           buyUnit: f.buyUnit.value, sellUnit: f.sellUnit.value,
@@ -294,7 +310,7 @@ async function addAlias(text, source, productId, quiet = false) {
   if (existing) {
     if (existing.productId === productId) { if (!quiet) toast("That alias already points here"); return false; }
     const other = get("products").find((p) => p.id === existing.productId);
-    if (!confirm(`"${text}" currently maps to "${other?.name || "a deleted product"}". Move it here?`)) return false;
+    if (!await ask(`"${text}" currently maps to "${other?.name || "a deleted product"}". Move it here?`)) return false;
     await S.save("productAliases", existing.id, { productId, source });
     return true;
   }
@@ -356,7 +372,7 @@ function renderClients(view) {
   $$(".row[data-id]", view).forEach((r) => (r.onclick = () => editClient(r.dataset.id)));
   $$("[data-accept]", view).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); acceptOptIn(b.dataset.accept); }));
   $$("[data-dismiss]", view).forEach((b) => (b.onclick = async (e) => {
-    e.stopPropagation(); if (!confirm("Dismiss this sign-up without adding the client?")) return;
+    e.stopPropagation(); if (!await ask("Dismiss this sign-up without adding the client?")) return;
     await S.save("optInRequests", b.dataset.dismiss, { status: "dismissed", handledAt: todayISO(), handledBy: ME.email });
   }));
 }
@@ -386,7 +402,7 @@ async function acceptOptIn(reqId) {
     welcome: { ...(match?.welcome || {}), ...(r.emailConsent ? { email: "pending" } : {}), ...(r.smsConsent ? { sms: "pending" } : {}) },
   };
   if (!match) { data.orderGuideToken = randomToken(); data.standingOrder = false; data.source = "web-form"; }
-  if (match && !confirm(`This looks like an existing client: ${match.businessName || match.contactName}. Update them with this sign-up?`)) return;
+  if (match && !await ask(`This looks like an existing client: ${match.businessName || match.contactName}. Update them with this sign-up?`)) return;
   const cid = await S.save("clients", match?.id || null, data);
   await S.save("optInRequests", reqId, { status: "added", clientId: cid, handledAt: todayISO(), handledBy: ME.email });
   toast(match ? "Client updated with opt-in" : "Client added");
@@ -450,12 +466,12 @@ function editClient(id) {
     $$('input[name="channel"]', f).forEach((r) => (r.onchange = updConsent)); updConsent();
     $$("[data-optout]", body).forEach((b) => (b.onclick = async () => {
       const ch = b.dataset.optout;
-      if (!confirm(`Record that ${c.businessName || c.contactName} opted out of ${ch === "sms" ? "texts" : "email"}?`)) return;
+      if (!await ask(`Record that ${c.businessName || c.contactName} opted out of ${ch === "sms" ? "texts" : "email"}?`)) return;
       await S.save("clients", id, { optIn: { ...c.optIn, [ch]: { ...(c.optIn?.[ch] || {}), status: "opted-out", at: todayISO(), method: "manual", by: ME.email } } });
       closeSheet(); toast("Opt-out recorded");
     }));
     if (id) $("#delClient", body).onclick = async () => {
-      if (!confirm(`Delete ${c.businessName || c.contactName}? This removes their consent record too. Untick "Active client" instead if you just want to hide them.`)) return;
+      if (!await ask(`Delete ${c.businessName || c.contactName}? This removes their consent record too. Untick "Active client" instead if you just want to hide them.`)) return;
       await S.remove("clients", id); closeSheet(); toast("Client deleted");
     };
     f.onsubmit = (ev) => {
@@ -472,9 +488,9 @@ function editClient(id) {
         if ((channel === "email" || channel === "both") && !email) return toast("Email needs an email address");
         const need = pending();
         const consent = need.length && $("#cConsent", body).checked;
-        if (!id && need.length && !consent && !confirm("Save without recording consent? They won't get the pick list until they opt in.")) return;
+        if (!id && need.length && !consent && !await ask("Save without recording consent? They won't get the pick list until they opt in.")) return;
         const match = !id && findClientMatch({ email, mobile, businessName });
-        if (match && !confirm(`${match.businessName || match.contactName} already has this ${match.email === email ? "email" : match.mobile === mobile ? "number" : "name"}. Add a separate client anyway?`)) return;
+        if (match && !await ask(`${match.businessName || match.contactName} already has this ${match.email === email ? "email" : match.mobile === mobile ? "number" : "name"}. Add a separate client anyway?`)) return;
 
         const data = { businessName, contactName, email: email || null, mobile, channel, standingOrder: f.standingOrder.checked, notes: f.notes.value.trim() };
         if (id) data.active = f.active.checked;
@@ -540,7 +556,7 @@ function editSupplier(id) {
     </form>`, (body) => {
     const f = $("#sf", body);
     $("#spSearch", body).oninput = (e) => { const q = norm(e.target.value); $$("#spList label", body).forEach((l) => (l.hidden = q && !l.dataset.n.includes(q))); };
-    if (id) $("#delSupplier", body).onclick = async () => { if (!confirm(`Delete ${s.name}?`)) return; await S.remove("suppliers", id); closeSheet(); toast("Supplier deleted"); };
+    if (id) $("#delSupplier", body).onclick = async () => { if (!await ask(`Delete ${s.name}?`)) return; await S.remove("suppliers", id); closeSheet(); toast("Supplier deleted"); };
     f.onsubmit = (e) => {
       e.preventDefault();
       guarded($("#saveSupplier", body), async () => {
@@ -716,7 +732,7 @@ async function importClients() {
     rows.push({ id: ex?.id, data });
   });
   if (!rows.length) return toast("Nothing selected");
-  if (!confirm(`Import ${rows.length} clients? (${rows.filter((r) => r.id).length} update existing.)`)) return;
+  if (!await ask(`Import ${rows.length} clients? (${rows.filter((r) => r.id).length} update existing.)`)) return;
   await S.saveMany("clients", rows);
   IMP.kind = null; TAB = "clients"; history.replaceState(null, "", "#clients"); render(true);
   toast(`Imported ${rows.length} clients`);
@@ -737,7 +753,7 @@ async function importProducts() {
       : { name, category: cat, buyUnit: cu, sellUnit: cu, conversionFactor: 1, currentPrice: price, targetMargin: 0.4, description: cell(r, "description"), sku: cell(r, "sku") || null, quickbooksName: name, active: true, seasonal: false } });
   });
   if (!plan.length) return toast("Nothing selected");
-  if (!confirm(`Import ${plan.length} products? (${plan.filter((p) => p.known).length} update existing.) Check units afterwards: truffles default to oz, mushrooms to lb.`)) return;
+  if (!await ask(`Import ${plan.length} products? (${plan.filter((p) => p.known).length} update existing.) Check units afterwards: truffles default to oz, mushrooms to lb.`)) return;
   const ids = await S.saveMany("products", plan.map((p) => ({ id: p.known?.productId, data: p.data })));
   const newAliases = plan.map((p, i) => (p.known ? null : { data: { aliasText: p.name, aliasKey: norm(p.name), source: "quickbooks", productId: ids[i] } })).filter(Boolean);
   if (newAliases.length) await S.saveMany("productAliases", newAliases);

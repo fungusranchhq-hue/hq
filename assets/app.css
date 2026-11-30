@@ -84,3 +84,9 @@ table.map td, table.map th { padding: 6px 8px; border-bottom: 1px solid var(--li
 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60;
   background: var(--ink); color: var(--paper); padding: 10px 18px; border-radius: 999px; font-size: 15px; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
 .build { position: fixed; right: 8px; bottom: 4px; font-size: 11px; color: var(--muted); pointer-events: none; }
+
+.ask { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.ask-card { background: #fff; border-radius: 14px; padding: 20px; max-width: 420px; width: 100%; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.ask-card p { margin: 0 0 18px; font-size: 16px; line-height: 1.5; }
+.ask-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.btn.danger-solid { background: var(--bad); border-color: var(--bad); color: #fff; }
