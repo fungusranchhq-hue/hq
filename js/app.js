@@ -1,0 +1,715 @@
+// Fungus Ranch HQ — Phase 1: catalogue (products, aliases, suppliers) and clients.
+import { connect, subscribe, get, randomToken } from "./store.js";
+import { parseCSV, findHeaderRow, guessColumn } from "./csv.js";
+
+// ---------- tiny helpers ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const money = (n) => (n == null || n === "" || isNaN(n) ? "—" : "$" + Number(n).toFixed(2));
+const pct = (n) => (n == null || isNaN(n) ? "—" : Math.round(n * 100) + "%");
+const todayISO = () => new Date().toISOString();
+
+export function toE164(raw) {
+  const d = String(raw || "").replace(/\D/g, "");
+  if (d.length === 10) return "+1" + d;
+  if (d.length === 11 && d.startsWith("1")) return "+" + d;
+  return null;
+}
+const fmtPhone = (e) => { const d = String(e || "").replace(/\D/g, "").slice(-10); return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : e || ""; };
+const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e || "");
+
+export const CATEGORIES = [
+  { id: "truffles", label: "Truffles", sellUnit: "oz" },
+  { id: "mushrooms", label: "Mushrooms", sellUnit: "lb" },
+  { id: "specialty", label: "Specialty", sellUnit: "each" },
+  { id: "other", label: "Other", sellUnit: "each" },
+];
+const UNITS = ["oz", "lb", "g", "kg", "each", "case", "jar", "bunch", "flat"];
+const catLabel = (id) => CATEGORIES.find((c) => c.id === id)?.label || "Other";
+
+export function guessCategory(name) {
+  const n = String(name || "").toLowerCase();
+  if (/truffle|tuber|perigord|périgord|burgundy|bianchetto|melanosporum|magnatum|aestivum|uncinatum/.test(n)) {
+    if (/butter|salt|oil|honey|sauce|paste|carpaccio|jar|zest|cream/.test(n)) return "specialty";
+    return "truffles";
+  }
+  if (/butter|salt|oil|honey|koji|powder|dried|jar|sauce|paste|jerky|seasoning|tincture|extract|supplement|gummies/.test(n)) return "specialty";
+  if (/ramp|fiddlehead|leek|nettle|spruce tip|wild garlic|asparagus|ramps|miner|sorrel|purslane/.test(n)) return "specialty";
+  if (/mushroom|oyster|maitake|morel|chanterelle|porcini|cep|shiitake|lion|enoki|hedgehog|matsutake|chestnut|black pearl|pioppino|trumpet|hen of|cauliflower|lobster|candy cap|beech|nameko|coral|lynx|blewit|black trumpet|yellowfoot|chicken of|bluefoot|shimeji|king/.test(n)) return "mushrooms";
+  return "other";
+}
+
+let S;            // backend
+let ME = null;    // signed-in user
+let TAB = "products";
+const UI = { q: {}, filter: {} };
+
+function toast(msg, ms = 2400) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
+}
+function openSheet(title, html, mount) {
+  $("#sheetTitle").textContent = title;
+  $("#sheetBody").innerHTML = html;
+  $("#sheet").hidden = false;
+  document.body.style.overflow = "hidden";
+  mount && mount($("#sheetBody"));
+}
+function closeSheet() { $("#sheet").hidden = true; $("#sheetBody").innerHTML = ""; document.body.style.overflow = ""; }
+$("#sheet").addEventListener("click", (e) => { if (e.target.id === "sheet" || e.target.matches("[data-close]")) closeSheet(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
+
+async function guarded(btn, fn) {
+  const label = btn?.textContent; if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+  try { await fn(); } catch (e) { console.error(e); toast("Couldn't save: " + (e.code || e.message)); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
+}
+
+// ---------- boot ----------
+(async function boot() {
+  S = await connect();
+  $("#signIn").onclick = () => S.signIn().catch((e) => toast(e.message));
+  $("#signOut").onclick = () => S.signOut();
+  S.onAuth((me, staff) => {
+    ME = me;
+    if (!me) { showGate("Sign in with your Google account."); return; }
+    if (!staff) { showGate(`${me.email} isn't on the Fungus Ranch staff list yet. Ask Claude to add you.`, true); return; }
+    $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
+    $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
+    $("#signOut").hidden = false; $("#signOut").textContent = S.demo ? "Reset demo" : "Sign out";
+    ["products", "productAliases", "suppliers", "clients"].forEach((c) => S.watch(c));
+    S.watch("optInRequests", [["status", "==", "new"]]);
+    ["products", "productAliases", "suppliers", "clients", "optInRequests"].forEach((c) => subscribe(c, () => render()));
+    subscribe("optInRequests", (rows) => { const n = rows.filter((r) => r.status === "new").length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; });
+    const t = (location.hash || "").slice(1); if (t) TAB = t;
+    render();
+  });
+})();
+
+function showGate(text, signedIn = false) {
+  $("#gate").hidden = false; $("#view").hidden = true; $("#tabs").hidden = true;
+  $("#gateText").textContent = text;
+  $("#signIn").hidden = signedIn; $("#signOut").hidden = !signedIn;
+  $("#who").textContent = ME?.email || "";
+}
+
+$("#tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tab]"); if (!b) return;
+  TAB = b.dataset.tab; history.replaceState(null, "", "#" + TAB); render(true);
+});
+
+function render(scrollTop = false) {
+  if (!ME || $("#view").hidden) return;
+  $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === TAB));
+  const view = $("#view");
+  // keep focus + caret in the search box across live re-renders
+  const active = document.activeElement; const focusId = active && view.contains(active) ? active.id : null;
+  const caret = focusId && active.selectionStart;
+  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
+  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
+  if (scrollTop) window.scrollTo(0, 0);
+}
+
+function searchBox(key, placeholder) {
+  return `<input type="search" id="q-${key}" placeholder="${esc(placeholder)}" value="${esc(UI.q[key] || "")}">`;
+}
+function wireSearch(view, key) {
+  const el = $(`#q-${key}`, view); if (!el) return;
+  el.oninput = () => { UI.q[key] = el.value; render(); };
+}
+
+// =====================================================================
+// PRODUCTS
+// =====================================================================
+function renderProducts(view) {
+  const q = norm(UI.q.products);
+  const cat = UI.filter.productCat || "all";
+  const showInactive = !!UI.filter.productInactive;
+  const aliases = get("productAliases");
+  let rows = get("products").filter((p) => showInactive || p.active !== false);
+  if (cat !== "all") rows = rows.filter((p) => p.category === cat);
+  if (q) rows = rows.filter((p) => norm(p.name).includes(q) || aliases.some((a) => a.productId === p.id && norm(a.aliasText).includes(q)));
+  rows.sort((a, b) => a.name.localeCompare(b.name));
+
+  const groups = CATEGORIES.map((c) => ({ ...c, items: rows.filter((p) => (p.category || "other") === c.id) })).filter((g) => g.items.length);
+  view.innerHTML = `
+    <div class="toolbar">
+      ${searchBox("products", "Search products or aliases")}
+      <select id="catFilter">${[["all", "All categories"], ...CATEGORIES.map((c) => [c.id, c.label])].map(([v, l]) => `<option value="${v}" ${v === cat ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <label class="count"><input type="checkbox" id="inactiveToggle" ${showInactive ? "checked" : ""}> show inactive</label>
+      <button class="btn small" id="addProduct">+ Product</button>
+    </div>
+    <div class="count">${rows.length} product${rows.length === 1 ? "" : "s"}</div>
+    ${groups.length ? groups.map((g) => `
+      <div class="section-title">${g.label} · ${g.items.length}</div>
+      <div class="list">${g.items.map(productRow).join("")}</div>`).join("")
+      : `<div class="empty">No products yet. Add one, or import your QuickBooks product list from the Import tab.</div>`}
+  `;
+  wireSearch(view, "products");
+  $("#catFilter", view).onchange = (e) => { UI.filter.productCat = e.target.value; render(); };
+  $("#inactiveToggle", view).onchange = (e) => { UI.filter.productInactive = e.target.checked; render(); };
+  $("#addProduct", view).onclick = () => editProduct(null);
+  $$(".row[data-id]", view).forEach((r) => (r.onclick = () => editProduct(r.dataset.id)));
+}
+
+function productRow(p) {
+  const unit = p.sellUnit || "unit";
+  return `<div class="row ${p.active === false ? "inactive" : ""}" data-id="${esc(p.id)}">
+    ${p.heroPhotoUrl ? `<img class="thumb" src="${esc(p.heroPhotoUrl)}" alt="" loading="lazy">` : `<div class="thumb"></div>`}
+    <div class="grow"><div class="t">${esc(p.name)}</div>
+      <div class="s">${p.seasonal ? '<span class="pill">seasonal</span>' : ""}${p.active === false ? '<span class="pill">inactive</span>' : ""}target ${pct(p.targetMargin)} · ${esc(p.buyUnit || "?")} → ${esc(unit)}</div></div>
+    <div class="r"><b>${money(p.currentPrice)}</b><div class="s">per ${esc(unit)}</div></div>
+  </div>`;
+}
+
+function editProduct(id) {
+  const p = id ? get("products").find((x) => x.id === id) : { active: true, category: "mushrooms", sellUnit: "lb", buyUnit: "lb", conversionFactor: 1, targetMargin: 0.4 };
+  if (!p) return;
+  const aliases = id ? get("productAliases").filter((a) => a.productId === id) : [];
+  const unitOpts = (sel) => UNITS.map((u) => `<option ${u === sel ? "selected" : ""}>${u}</option>`).join("");
+  openSheet(id ? "Edit product" : "New product", `
+    <form id="pf">
+      <div class="field"><label>Name</label><input name="name" type="text" required value="${esc(p.name || "")}"></div>
+      <div class="grid2">
+        <div class="field"><label>Category</label><select name="category">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === p.category ? "selected" : ""}>${c.label}</option>`).join("")}</select></div>
+        <div class="field"><label>Price <span class="hint">(per sell unit)</span></label><input name="currentPrice" type="number" step="0.01" min="0" inputmode="decimal" value="${p.currentPrice ?? ""}"></div>
+        <div class="field"><label>Buy unit <span class="hint">(on supplier invoices)</span></label><select name="buyUnit">${unitOpts(p.buyUnit)}</select></div>
+        <div class="field"><label>Sell unit <span class="hint">(on pick list)</span></label><select name="sellUnit">${unitOpts(p.sellUnit)}</select></div>
+        <div class="field"><label>Sell units per buy unit</label><input name="conversionFactor" type="number" step="any" min="0" inputmode="decimal" value="${p.conversionFactor ?? 1}"><div class="fine" id="convHint"></div></div>
+        <div class="field"><label>Target margin %</label><input name="targetMargin" type="number" step="1" min="0" max="95" inputmode="numeric" value="${p.targetMargin != null ? Math.round(p.targetMargin * 100) : 40}"></div>
+      </div>
+      <div class="field"><label>Pick list blurb <span class="hint">(optional)</span></label><textarea name="description" rows="2">${esc(p.description || "")}</textarea></div>
+      <div class="check"><input type="checkbox" id="pActive" name="active" ${p.active !== false ? "checked" : ""}><label for="pActive">Active (shows up when building the pick list)</label></div>
+      <div class="check"><input type="checkbox" id="pSeasonal" name="seasonal" ${p.seasonal ? "checked" : ""}><label for="pSeasonal">Seasonal</label></div>
+      <div class="field"><label>Hero photo</label>
+        <div class="hero-edit"><img id="heroImg" src="${esc(p.heroPhotoUrl || "")}" alt="" ${p.heroPhotoUrl ? "" : 'style="visibility:hidden"'}>
+        <input type="file" id="heroFile" accept="image/*"></div></div>
+      ${id ? `<div class="field"><label>Also known as <span class="hint">(invoice and QuickBooks names that map here)</span></label>
+        <div id="aliasChips">${aliases.map((a) => `<span class="pill">${esc(a.aliasText)} <small>(${esc(a.source)})</small></span>`).join(" ") || '<span class="fine">None yet</span>'}</div>
+        <div class="toolbar" style="margin-top:8px"><input type="text" id="newAlias" placeholder="Add a name, e.g. 'Burgundy Truffle (Tuber Uncinatum)'"><select id="newAliasSrc"><option value="nickname">nickname</option><option value="quickbooks">QuickBooks</option><option value="supplier">supplier</option></select><button type="button" class="btn small ghost" id="addAliasBtn">Add</button></div></div>` : ""}
+      <div class="actions">
+        ${id ? `<button type="button" class="btn danger small" id="delProduct">Delete</button>` : ""}
+        <div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="saveProduct">Save</button></div>
+      </div>
+    </form>`, (body) => {
+    const f = $("#pf", body);
+    let newPhoto = null;
+    const updHint = () => {
+      const cf = Number(f.conversionFactor.value) || 0;
+      $("#convHint", body).textContent = cf ? `1 ${f.buyUnit.value} = ${cf} ${f.sellUnit.value}` : "";
+    };
+    ["conversionFactor", "buyUnit", "sellUnit"].forEach((n) => f[n].addEventListener("input", updHint)); updHint();
+    f.category.onchange = () => {
+      if (!id) { const c = CATEGORIES.find((c) => c.id === f.category.value); f.sellUnit.value = c.sellUnit; f.buyUnit.value = c.sellUnit; f.conversionFactor.value = 1; updHint(); }
+    };
+    f.buyUnit.addEventListener("change", () => {
+      const pair = `${f.buyUnit.value}>${f.sellUnit.value}`;
+      const known = { "lb>oz": 16, "kg>oz": 35.274, "kg>lb": 2.20462, "g>oz": 0.035274, "oz>lb": 0.0625, "lb>lb": 1, "oz>oz": 1 };
+      if (known[pair]) { f.conversionFactor.value = known[pair]; updHint(); }
+    });
+    f.sellUnit.addEventListener("change", () => f.buyUnit.dispatchEvent(new Event("change")));
+    $("#heroFile", body).onchange = (e) => {
+      newPhoto = e.target.files[0]; if (!newPhoto) return;
+      const img = $("#heroImg", body); img.src = URL.createObjectURL(newPhoto); img.style.visibility = "visible";
+    };
+    if (id) {
+      $("#addAliasBtn", body).onclick = () => guarded($("#addAliasBtn", body), async () => {
+        const text = $("#newAlias", body).value.trim(); if (!text) return;
+        if (!(await addAlias(text, $("#newAliasSrc", body).value, id))) return;
+        $("#newAlias", body).value = "";
+        const chips = $("#aliasChips", body); if (chips.querySelector(".fine")) chips.innerHTML = "";
+        chips.insertAdjacentHTML("beforeend", ` <span class="pill">${esc(text)}</span>`);
+      });
+      $("#delProduct", body).onclick = async () => {
+        if (!confirm(`Delete "${p.name}"? Its aliases will be deleted too. (To just hide it, untick Active instead.)`)) return;
+        for (const a of get("productAliases").filter((a) => a.productId === id)) await S.remove("productAliases", a.id);
+        await S.remove("products", id); closeSheet(); toast("Product deleted");
+      };
+    }
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      guarded($("#saveProduct", body), async () => {
+        const name = f.name.value.trim(); if (!name) return toast("Name is required");
+        const dupe = get("products").find((x) => x.id !== id && norm(x.name) === norm(name));
+        if (dupe && !confirm(`There's already a product called "${dupe.name}". Save anyway?`)) return;
+        const data = {
+          name, category: f.category.value,
+          buyUnit: f.buyUnit.value, sellUnit: f.sellUnit.value,
+          conversionFactor: Number(f.conversionFactor.value) || 1,
+          currentPrice: f.currentPrice.value === "" ? null : Number(f.currentPrice.value),
+          targetMargin: Math.min(0.95, Math.max(0, (Number(f.targetMargin.value) || 0) / 100)),
+          description: f.description.value.trim(),
+          active: f.active.checked, seasonal: f.seasonal.checked,
+        };
+        const pid = await S.save("products", id, data);
+        if (newPhoto) {
+          const ext = (newPhoto.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "");
+          const up = await S.upload(`products/${pid}/hero-${Date.now()}.${ext}`, newPhoto);
+          await S.save("products", pid, { heroPhotoUrl: up.url, heroPhotoPath: up.path });
+        }
+        if (!id) await addAlias(name, "nickname", pid, true);
+        closeSheet(); toast(id ? "Saved" : "Product added");
+      });
+    };
+  });
+}
+
+// Alias keys are normalised so "Black Truffle - Winter" and "black truffle winter" are the same alias.
+async function addAlias(text, source, productId, quiet = false) {
+  const key = norm(text);
+  if (!key) return false;
+  const existing = get("productAliases").find((a) => a.aliasKey === key);
+  if (existing) {
+    if (existing.productId === productId) { if (!quiet) toast("That alias already points here"); return false; }
+    const other = get("products").find((p) => p.id === existing.productId);
+    if (!confirm(`"${text}" currently maps to "${other?.name || "a deleted product"}". Move it here?`)) return false;
+    await S.save("productAliases", existing.id, { productId, source });
+    return true;
+  }
+  await S.save("productAliases", null, { aliasText: text, aliasKey: key, source, productId });
+  return true;
+}
+
+// =====================================================================
+// CLIENTS
+// =====================================================================
+const SMS_CONSENT_TEXT = "Client agreed in person to receive recurring automated marketing and order-related texts from Fungus Ranch LLC (weekly pick list; typically 1–4 msgs/week; msg & data rates may apply; reply STOP to opt out, HELP for help). Consent is not a condition of purchase.";
+const EMAIL_CONSENT_TEXT = "Client agreed in person to receive the Fungus Ranch weekly pick list by email (unsubscribe link in every email).";
+
+function optStatus(c, ch) { return c.optIn?.[ch]?.status || "none"; }
+function clientPills(c) {
+  const out = [];
+  const e = optStatus(c, "email"), s = optStatus(c, "sms");
+  if (c.channel === "email" || c.channel === "both") out.push(`<span class="pill ${e === "opted-in" ? "ok" : e === "opted-out" ? "bad" : "warn"}">email ${e === "opted-in" ? "✓" : e === "opted-out" ? "unsubscribed" : "no consent"}</span>`);
+  if (c.channel === "text" || c.channel === "both") out.push(`<span class="pill ${s === "opted-in" ? "ok" : s === "opted-out" ? "bad" : "warn"}">text ${s === "opted-in" ? "✓" : s === "opted-out" ? "STOPPED" : "no consent"}</span>`);
+  if (!c.channel || c.channel === "none") out.push(`<span class="pill">no channel</span>`);
+  if (c.standingOrder) out.push(`<span class="pill">standing order</span>`);
+  return out.join("");
+}
+
+function renderClients(view) {
+  const q = norm(UI.q.clients);
+  const f = UI.filter.clients || "all";
+  let rows = get("clients").slice();
+  if (q) rows = rows.filter((c) => norm(`${c.businessName} ${c.contactName} ${c.email} ${c.mobile}`).includes(q));
+  const reachable = (c) => (["email", "both"].includes(c.channel) && optStatus(c, "email") === "opted-in") || (["text", "both"].includes(c.channel) && optStatus(c, "sms") === "opted-in");
+  if (f === "reachable") rows = rows.filter(reachable);
+  if (f === "unreachable") rows = rows.filter((c) => !reachable(c) && c.active !== false);
+  if (f === "standing") rows = rows.filter((c) => c.standingOrder);
+  if (f !== "inactive") rows = rows.filter((c) => c.active !== false); else rows = rows.filter((c) => c.active === false);
+  rows.sort((a, b) => (a.businessName || a.contactName || "").localeCompare(b.businessName || b.contactName || ""));
+  const reqs = get("optInRequests").filter((r) => r.status === "new");
+  const all = get("clients").filter((c) => c.active !== false);
+
+  view.innerHTML = `
+    ${reqs.length ? `<div class="section-title" style="margin-top:0">New web sign-ups · ${reqs.length}</div>
+      <div class="list">${reqs.map((r) => `<div class="row" data-req="${esc(r.id)}">
+        <div class="grow"><div class="t">${esc(r.business)} · ${esc(r.name)}</div>
+        <div class="s">${esc([r.email, r.mobile && fmtPhone(r.mobile)].filter(Boolean).join(" · "))} · wants ${esc(r.channel)}</div></div>
+        <div class="r"><button class="btn small" data-accept="${esc(r.id)}">Add</button> <button class="btn small ghost" data-dismiss="${esc(r.id)}">Dismiss</button></div></div>`).join("")}</div>` : ""}
+    <div class="toolbar" style="margin-top:${reqs.length ? 18 : 0}px">
+      ${searchBox("clients", "Search clients")}
+      <select id="clientFilter">${[["all", "All active"], ["reachable", "Opted in"], ["unreachable", "Need consent"], ["standing", "Standing orders"], ["inactive", "Inactive"]].map(([v, l]) => `<option value="${v}" ${v === f ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <button class="btn small" id="quickAdd">+ Quick add</button>
+    </div>
+    <div class="count">${rows.length} shown · ${all.filter(reachable).length} of ${all.length} active clients can receive the pick list</div>
+    <div class="list" style="margin-top:8px">${rows.map((c) => `<div class="row" data-id="${esc(c.id)}">
+      <div class="grow"><div class="t">${esc(c.businessName || c.contactName || "(no name)")}</div>
+      <div class="s">${esc([c.contactName, c.mobile && fmtPhone(c.mobile), c.email].filter(Boolean).join(" · "))}</div>
+      <div class="s" style="margin-top:3px">${clientPills(c)}</div></div></div>`).join("") || `<div class="empty">No clients match. Import your QuickBooks customer list from the Import tab, or use Quick add.</div>`}</div>
+  `;
+  wireSearch(view, "clients");
+  $("#clientFilter", view).onchange = (e) => { UI.filter.clients = e.target.value; render(); };
+  $("#quickAdd", view).onclick = () => editClient(null);
+  $$(".row[data-id]", view).forEach((r) => (r.onclick = () => editClient(r.dataset.id)));
+  $$("[data-accept]", view).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); acceptOptIn(b.dataset.accept); }));
+  $$("[data-dismiss]", view).forEach((b) => (b.onclick = async (e) => {
+    e.stopPropagation(); if (!confirm("Dismiss this sign-up without adding the client?")) return;
+    await S.save("optInRequests", b.dataset.dismiss, { status: "dismissed", handledAt: todayISO(), handledBy: ME.email });
+  }));
+}
+
+function findClientMatch({ email, mobile, businessName }, excludeId) {
+  const cs = get("clients").filter((c) => c.id !== excludeId);
+  return (email && cs.find((c) => c.email && c.email.toLowerCase() === email.toLowerCase()))
+    || (mobile && cs.find((c) => c.mobile === mobile))
+    || (businessName && cs.find((c) => norm(c.businessName) === norm(businessName)))
+    || null;
+}
+
+async function acceptOptIn(reqId) {
+  const r = get("optInRequests").find((x) => x.id === reqId); if (!r) return;
+  const match = findClientMatch({ email: r.email, mobile: r.mobile, businessName: r.business });
+  const at = r.createdAt?.toDate ? r.createdAt.toDate().toISOString() : todayISO();
+  const optIn = { ...(match?.optIn || {}) };
+  if (r.emailConsent) optIn.email = { status: "opted-in", at, method: "web-form", by: null, text: "Web sign-up form (join.html) email checkbox", requestId: reqId };
+  if (r.smsConsent) optIn.sms = { status: "opted-in", at, method: "web-form", by: null, text: r.smsConsentText, requestId: reqId };
+  const data = {
+    businessName: match?.businessName || r.business,
+    contactName: match?.contactName || r.name,
+    email: r.email || match?.email || null,
+    mobile: r.mobile || match?.mobile || null,
+    channel: mergeChannel(match?.channel, r.channel),
+    optIn, active: true,
+    welcome: { ...(match?.welcome || {}), ...(r.emailConsent ? { email: "pending" } : {}), ...(r.smsConsent ? { sms: "pending" } : {}) },
+  };
+  if (!match) { data.orderGuideToken = randomToken(); data.standingOrder = false; data.source = "web-form"; }
+  if (match && !confirm(`This looks like an existing client: ${match.businessName || match.contactName}. Update them with this sign-up?`)) return;
+  const cid = await S.save("clients", match?.id || null, data);
+  await S.save("optInRequests", reqId, { status: "added", clientId: cid, handledAt: todayISO(), handledBy: ME.email });
+  toast(match ? "Client updated with opt-in" : "Client added");
+}
+function mergeChannel(a, b) {
+  if (!a || a === "none") return b; if (!b || a === b) return a; return "both";
+}
+
+function editClient(id) {
+  const c = id ? get("clients").find((x) => x.id === id) : { channel: "text", standingOrder: false, active: true };
+  if (!c) return;
+  const e = optStatus(c, "email"), s = optStatus(c, "sms");
+  const consentLine = (ch, st) => {
+    const o = c.optIn?.[ch];
+    if (st === "opted-in") return `<div class="kv"><span class="pill ok">opted in</span> ${esc(o.method)} · ${new Date(o.at).toLocaleDateString()} <button type="button" class="btn small ghost" data-optout="${ch}">Record opt-out</button></div>`;
+    if (st === "opted-out") return `<div class="kv"><span class="pill bad">opted out</span> ${o.at ? new Date(o.at).toLocaleDateString() : ""} ${esc(o.method || "")}</div>`;
+    return `<div class="kv"><span class="pill warn">no consent on file</span></div>`;
+  };
+  const guideUrl = c.orderGuideToken ? new URL(`guide.html?t=${c.orderGuideToken}`, location.href).href : "";
+  openSheet(id ? (c.businessName || c.contactName || "Client") : "Quick add client", `
+    <form id="cf">
+      <div class="field"><label>Restaurant / business</label><input name="businessName" type="text" autocomplete="organization" value="${esc(c.businessName || "")}"></div>
+      <div class="field"><label>Chef / contact name</label><input name="contactName" type="text" autocomplete="name" value="${esc(c.contactName || "")}"></div>
+      <div class="grid2">
+        <div class="field"><label>Mobile</label><input name="mobile" type="tel" inputmode="tel" autocomplete="tel" value="${esc(c.mobile ? fmtPhone(c.mobile) : "")}"></div>
+        <div class="field"><label>Email</label><input name="email" type="email" inputmode="email" autocomplete="email" value="${esc(c.email || "")}"></div>
+      </div>
+      <div class="field"><label>Send the pick list by</label>
+        <div class="seg">${["text", "email", "both"].map((v) => `<label><input type="radio" name="channel" value="${v}" ${c.channel === v ? "checked" : ""}><span>${v[0].toUpperCase() + v.slice(1)}</span></label>`).join("")}</div></div>
+      <div class="check"><input type="checkbox" id="cStanding" name="standingOrder" ${c.standingOrder ? "checked" : ""}><label for="cStanding">Standing order (don't chase for weekly orders)</label></div>
+
+      <div class="section-title">Consent</div>
+      ${id ? `<div class="field"><b>Email</b> ${consentLine("email", e)}</div><div class="field"><b>Text</b> ${consentLine("sms", s)}</div>` : ""}
+      <div class="check" id="consentRow"><input type="checkbox" id="cConsent"><label for="cConsent" id="consentLabel"></label></div>
+
+      <div class="field"><label>Notes</label><textarea name="notes" rows="2">${esc(c.notes || "")}</textarea></div>
+      ${id ? `<div class="fine">${c.quickbooksName ? `QuickBooks: ${esc(c.quickbooksName)} · ` : ""}${guideUrl ? `Order guide link: <a href="${esc(guideUrl)}" target="_blank">${esc(guideUrl.replace(/^https?:\/\//, ""))}</a> (live in Phase 6)` : ""}</div>
+      <div class="check"><input type="checkbox" id="cActive" name="active" ${c.active !== false ? "checked" : ""}><label for="cActive">Active client</label></div>` : ""}
+      <div class="actions">
+        ${id ? `<button type="button" class="btn danger small" id="delClient">Delete</button>` : ""}
+        <div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="saveClient">${id ? "Save" : "Save & sign up"}</button></div>
+      </div>
+    </form>`, (body) => {
+    const f = $("#cf", body);
+    // Which channels would this save newly opt in?
+    const pending = () => {
+      const ch = f.channel.value;
+      const need = [];
+      if ((ch === "email" || ch === "both") && e !== "opted-in") need.push("email");
+      if ((ch === "text" || ch === "both") && s !== "opted-in") need.push("sms");
+      return need;
+    };
+    const updConsent = () => {
+      const need = pending();
+      $("#consentRow", body).hidden = !need.length;
+      $("#consentLabel", body).textContent = need.length === 2 ? `${SMS_CONSENT_TEXT} Also agreed to receive it by email.`
+        : need[0] === "sms" ? SMS_CONSENT_TEXT : EMAIL_CONSENT_TEXT;
+      const blocked = need.some((n) => optStatus(c, n) === "opted-out");
+      if (blocked) $("#consentLabel", body).textContent += " (They previously opted out. Only tick this if they've asked to rejoin.)";
+    };
+    $$('input[name="channel"]', f).forEach((r) => (r.onchange = updConsent)); updConsent();
+    $$("[data-optout]", body).forEach((b) => (b.onclick = async () => {
+      const ch = b.dataset.optout;
+      if (!confirm(`Record that ${c.businessName || c.contactName} opted out of ${ch === "sms" ? "texts" : "email"}?`)) return;
+      await S.save("clients", id, { optIn: { ...c.optIn, [ch]: { ...(c.optIn?.[ch] || {}), status: "opted-out", at: todayISO(), method: "manual", by: ME.email } } });
+      closeSheet(); toast("Opt-out recorded");
+    }));
+    if (id) $("#delClient", body).onclick = async () => {
+      if (!confirm(`Delete ${c.businessName || c.contactName}? This removes their consent record too. Untick "Active client" instead if you just want to hide them.`)) return;
+      await S.remove("clients", id); closeSheet(); toast("Client deleted");
+    };
+    f.onsubmit = (ev) => {
+      ev.preventDefault();
+      guarded($("#saveClient", body), async () => {
+        const businessName = f.businessName.value.trim(), contactName = f.contactName.value.trim();
+        const email = f.email.value.trim().toLowerCase(), mobileRaw = f.mobile.value.trim();
+        const mobile = mobileRaw ? toE164(mobileRaw) : null;
+        const channel = f.channel.value;
+        if (!businessName && !contactName) return toast("Add a business or contact name");
+        if (mobileRaw && !mobile) return toast("Mobile must be a 10-digit US number");
+        if (email && !validEmail(email)) return toast("That email doesn't look right");
+        if ((channel === "text" || channel === "both") && !mobile) return toast("Text needs a mobile number");
+        if ((channel === "email" || channel === "both") && !email) return toast("Email needs an email address");
+        const need = pending();
+        const consent = need.length && $("#cConsent", body).checked;
+        if (!id && need.length && !consent && !confirm("Save without recording consent? They won't get the pick list until they opt in.")) return;
+        const match = !id && findClientMatch({ email, mobile, businessName });
+        if (match && !confirm(`${match.businessName || match.contactName} already has this ${match.email === email ? "email" : match.mobile === mobile ? "number" : "name"}. Add a separate client anyway?`)) return;
+
+        const data = { businessName, contactName, email: email || null, mobile, channel, standingOrder: f.standingOrder.checked, notes: f.notes.value.trim() };
+        if (id) data.active = f.active.checked;
+        if (consent) {
+          const at = todayISO(); const optIn = { ...(c.optIn || {}) }; const welcome = { ...(c.welcome || {}) };
+          for (const n of need) {
+            optIn[n] = { status: "opted-in", at, method: "in-person", by: ME.email, text: n === "sms" ? SMS_CONSENT_TEXT : EMAIL_CONSENT_TEXT };
+            welcome[n] = "pending";
+          }
+          data.optIn = optIn; data.welcome = welcome;
+        }
+        if (!id) { data.orderGuideToken = randomToken(); data.active = true; data.source = "quick-add"; }
+        await S.save("clients", id, data);
+        closeSheet();
+        toast(consent ? (need.includes("sms") ? "Signed up. Welcome text will go out once Twilio is approved." : "Signed up. Welcome email queued.") : "Saved");
+      });
+    };
+  });
+}
+
+// =====================================================================
+// SUPPLIERS
+// =====================================================================
+function renderSuppliers(view) {
+  const q = norm(UI.q.suppliers);
+  let rows = get("suppliers").filter((s) => !q || norm(`${s.name} ${(s.invoiceEmails || []).join(" ")} ${s.contactName}`).includes(q));
+  rows.sort((a, b) => a.name.localeCompare(b.name));
+  const products = get("products");
+  view.innerHTML = `
+    <div class="toolbar">${searchBox("suppliers", "Search suppliers")}<button class="btn small" id="addSupplier">+ Supplier</button></div>
+    <div class="list">${rows.map((s) => `<div class="row" data-id="${esc(s.id)}"><div class="grow">
+      <div class="t">${esc(s.name)}</div>
+      <div class="s">${(s.invoiceEmails || []).length ? esc(s.invoiceEmails.join(", ")) : '<span class="pill warn">no invoice email yet</span>'}</div>
+      <div class="s">${(s.productIds || []).map((pid) => products.find((p) => p.id === pid)?.name).filter(Boolean).map(esc).join(", ")}</div>
+    </div></div>`).join("") || `<div class="empty">No suppliers yet. Add Team Tartufi, Totally Mushrooms, Gourmet Mushrooms and the rest, each with the address their invoices come from.</div>`}</div>`;
+  wireSearch(view, "suppliers");
+  $("#addSupplier", view).onclick = () => editSupplier(null);
+  $$(".row[data-id]", view).forEach((r) => (r.onclick = () => editSupplier(r.dataset.id)));
+}
+
+function editSupplier(id) {
+  const s = id ? get("suppliers").find((x) => x.id === id) : {};
+  if (!s) return;
+  const products = get("products").filter((p) => p.active !== false || (s.productIds || []).includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+  openSheet(id ? s.name : "New supplier", `
+    <form id="sf">
+      <div class="field"><label>Name</label><input name="name" type="text" required value="${esc(s.name || "")}"></div>
+      <div class="field"><label>Invoice sender emails <span class="hint">(comma-separated; invoices from these go to purchases)</span></label><input name="invoiceEmails" type="text" value="${esc((s.invoiceEmails || []).join(", "))}"></div>
+      <div class="grid2">
+        <div class="field"><label>Contact name</label><input name="contactName" type="text" value="${esc(s.contactName || "")}"></div>
+        <div class="field"><label>Contact phone</label><input name="phone" type="tel" value="${esc(s.phone || "")}"></div>
+      </div>
+      <div class="field"><label>Contact email</label><input name="contactEmail" type="email" value="${esc(s.contactEmail || "")}"></div>
+      <div class="field"><label>Products carried</label>
+        <input type="search" id="spSearch" placeholder="Filter products" style="margin-bottom:6px">
+        <div id="spList" style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 10px;background:#fff">
+          ${products.map((p) => `<label style="display:flex;gap:8px;padding:4px 0;font-size:15px" data-n="${esc(norm(p.name))}"><input type="checkbox" value="${esc(p.id)}" ${(s.productIds || []).includes(p.id) ? "checked" : ""}> ${esc(p.name)}</label>`).join("") || '<span class="fine">Add products first.</span>'}
+        </div></div>
+      <div class="field"><label>Notes</label><textarea name="notes" rows="2">${esc(s.notes || "")}</textarea></div>
+      <div class="actions">${id ? `<button type="button" class="btn danger small" id="delSupplier">Delete</button>` : ""}
+        <div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="saveSupplier">Save</button></div></div>
+    </form>`, (body) => {
+    const f = $("#sf", body);
+    $("#spSearch", body).oninput = (e) => { const q = norm(e.target.value); $$("#spList label", body).forEach((l) => (l.hidden = q && !l.dataset.n.includes(q))); };
+    if (id) $("#delSupplier", body).onclick = async () => { if (!confirm(`Delete ${s.name}?`)) return; await S.remove("suppliers", id); closeSheet(); toast("Supplier deleted"); };
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      guarded($("#saveSupplier", body), async () => {
+        const name = f.name.value.trim(); if (!name) return toast("Name is required");
+        const invoiceEmails = f.invoiceEmails.value.split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const bad = invoiceEmails.filter((x) => !validEmail(x)); if (bad.length) return toast("Check: " + bad.join(", "));
+        const clash = get("suppliers").find((o) => o.id !== id && (o.invoiceEmails || []).some((x) => invoiceEmails.includes(x)));
+        if (clash) return toast(`${clash.name} already uses one of those emails`);
+        await S.save("suppliers", id, {
+          name, invoiceEmails, contactName: f.contactName.value.trim(), phone: f.phone.value.trim(),
+          contactEmail: f.contactEmail.value.trim().toLowerCase(), notes: f.notes.value.trim(),
+          productIds: $$("#spList input:checked", body).map((i) => i.value),
+        });
+        closeSheet(); toast("Saved");
+      });
+    };
+  });
+}
+
+// =====================================================================
+// ALIASES
+// =====================================================================
+function renderAliases(view) {
+  const q = norm(UI.q.aliases);
+  const products = get("products");
+  const pname = (id) => products.find((p) => p.id === id)?.name || "⚠ missing product";
+  let rows = get("productAliases").filter((a) => !q || norm(a.aliasText).includes(q) || norm(pname(a.productId)).includes(q));
+  rows.sort((a, b) => pname(a.productId).localeCompare(pname(b.productId)) || a.aliasText.localeCompare(b.aliasText));
+  view.innerHTML = `
+    <p class="fine" style="margin-top:0">Every name that should match a product: QuickBooks item names, supplier invoice names and nicknames. Invoice lines that don't match any alias land in the review queue (Phase 2), and picking the product there saves a new alias here.</p>
+    <div class="toolbar">${searchBox("aliases", "Search aliases or products")}<button class="btn small" id="addAliasTop">+ Alias</button></div>
+    <div class="count">${rows.length} aliases</div>
+    <div class="list" style="margin-top:8px">${rows.map((a) => `<div class="row" style="cursor:default"><div class="grow">
+      <div class="t">${esc(a.aliasText)}</div><div class="s"><span class="pill">${esc(a.source)}</span>→ ${esc(pname(a.productId))}</div></div>
+      <div class="r"><button class="btn small ghost" data-del="${esc(a.id)}">Remove</button></div></div>`).join("") || `<div class="empty">No aliases yet.</div>`}</div>`;
+  wireSearch(view, "aliases");
+  $$("[data-del]", view).forEach((b) => (b.onclick = async () => { await S.remove("productAliases", b.dataset.del); toast("Alias removed"); }));
+  $("#addAliasTop", view).onclick = () => {
+    const ps = products.slice().sort((a, b) => a.name.localeCompare(b.name));
+    openSheet("New alias", `<form id="af">
+      <div class="field"><label>Name as it appears on invoices</label><input name="text" type="text" required></div>
+      <div class="field"><label>Source</label><select name="source"><option value="supplier">supplier invoice</option><option value="quickbooks">QuickBooks item</option><option value="nickname">nickname</option></select></div>
+      <div class="field"><label>Maps to product</label><select name="productId" required>${ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></div>
+      <div class="actions"><div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="saveAlias">Save</button></div></div></form>`, (body) => {
+      const f = $("#af", body);
+      f.onsubmit = (e) => { e.preventDefault(); guarded($("#saveAlias", body), async () => { if (await addAlias(f.text.value.trim(), f.source.value, f.productId.value)) { closeSheet(); toast("Alias added"); } }); };
+    });
+  };
+}
+
+// =====================================================================
+// IMPORT (QuickBooks CSVs)
+// =====================================================================
+const IMPORTS = {
+  clients: {
+    title: "QuickBooks customers",
+    help: "In QuickBooks: Sales → Customers → Export to Excel (or the gear → Export data → Customers). Save as CSV.",
+    fields: [
+      { key: "displayName", label: "Customer (display name)", re: /^(customer|name|display name|customer full name|full name)$/i, required: true },
+      { key: "businessName", label: "Company name", re: /company/i },
+      { key: "contactName", label: "Contact name", re: /^(contact|full name|first name)$/i },
+      { key: "lastName", label: "Last name", re: /last name/i },
+      { key: "email", label: "Email", re: /e-?mail/i },
+      { key: "mobile", label: "Mobile", re: /mobile|cell/i },
+      { key: "phone", label: "Phone", re: /^phone|phone numbers?$/i },
+    ],
+  },
+  products: {
+    title: "QuickBooks products & services",
+    help: "In QuickBooks: Sales → Products and services → Export to Excel (or More → Run report). Save as CSV.",
+    fields: [
+      { key: "name", label: "Product/Service name", re: /^(product\/service( name)?|name|item|product)$/i, required: true },
+      { key: "type", label: "Type", re: /^type$/i },
+      { key: "description", label: "Sales description", re: /description/i },
+      { key: "price", label: "Sales price / rate", re: /sales price|price|rate/i },
+      { key: "cost", label: "Purchase cost", re: /cost/i },
+      { key: "sku", label: "SKU", re: /sku/i },
+      { key: "qbCategory", label: "Category", re: /categor/i },
+    ],
+  },
+};
+const IMP = { kind: null, header: [], rows: [], map: {}, include: [], cats: [] };
+
+function renderImport(view) {
+  if (IMP.kind) return renderImportReview(view);
+  view.innerHTML = `
+    <p class="fine" style="margin-top:0">One-time imports from QuickBooks. Nothing is saved until you review and press Import. Re-importing the same file updates existing records instead of duplicating them.</p>
+    ${Object.entries(IMPORTS).map(([k, d]) => `<div class="form-card"><h3 style="margin:0 0 4px">${d.title}</h3>
+      <p class="fine">${d.help}</p><input type="file" accept=".csv,text/csv" data-kind="${k}"></div>`).join("")}
+    <div class="callout fine"><b>About consent:</b> imported clients start with <i>no consent on file</i>, so they won't get the pick list until they opt in, either through the sign-up page or in person with Quick add. This keeps texting compliant with the 10DLC rules.</div>`;
+  $$("input[type=file][data-kind]", view).forEach((inp) => (inp.onchange = async () => {
+    const file = inp.files[0]; if (!file) return;
+    const text = await file.text();
+    const all = parseCSV(text);
+    const hi = findHeaderRow(all, IMPORTS[inp.dataset.kind].fields.map((f) => f.re));
+    IMP.kind = inp.dataset.kind; IMP.header = all[hi] || [];
+    IMP.rows = all.slice(hi + 1).filter((r) => r.some((c) => c.trim()) && !/^total/i.test(r[0] || ""));
+    IMP.map = {}; for (const f of IMPORTS[IMP.kind].fields) IMP.map[f.key] = guessColumn(IMP.header, f.re, Object.values(IMP.map));
+    IMP.include = IMP.rows.map(() => true); IMP.cats = [];
+    render();
+  }));
+}
+
+function cell(row, key) { const i = IMP.map[key]; return i == null || i < 0 ? "" : String(row[i] ?? "").trim(); }
+function num(s) { const n = parseFloat(String(s).replace(/[$,\s]/g, "")); return isNaN(n) ? null : n; }
+
+function renderImportReview(view) {
+  const def = IMPORTS[IMP.kind];
+  const opts = (sel) => `<option value="-1">— not in file —</option>` + IMP.header.map((h, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(h || `Column ${i + 1}`)}</option>`).join("");
+  const mapped = IMP.map[def.fields.find((f) => f.required).key] >= 0;
+  let preview = "";
+  if (mapped && IMP.kind === "products") {
+    const existing = get("productAliases");
+    preview = `<table><tr><th>Import</th><th>Name</th><th>Type</th><th>Price</th><th>Category</th><th>Status</th></tr>${IMP.rows.map((r, i) => {
+      const name = cell(r, "name"); const type = cell(r, "type");
+      if (IMP.cats[i] == null) { IMP.cats[i] = guessCategory(name + " " + cell(r, "description")); if (/service|bundle/i.test(type) || !name) IMP.include[i] = false; }
+      const known = existing.find((a) => a.aliasKey === norm(name));
+      return `<tr><td><input type="checkbox" data-inc="${i}" ${IMP.include[i] ? "checked" : ""}></td><td>${esc(name)}</td><td>${esc(type)}</td><td>${esc(cell(r, "price"))}</td>
+        <td><select data-cat="${i}">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === IMP.cats[i] ? "selected" : ""}>${c.label}</option>`).join("")}</select></td>
+        <td>${known ? '<span class="pill">update</span>' : '<span class="pill ok">new</span>'}</td></tr>`;
+    }).join("")}</table>`;
+  } else if (mapped) {
+    preview = `<table><tr><th>Import</th><th>Customer</th><th>Company</th><th>Email</th><th>Mobile/phone</th><th>Status</th></tr>${IMP.rows.map((r, i) => {
+      const c = clientFromRow(r); if (!c.quickbooksName) IMP.include[i] = false;
+      const ex = existingClientFor(c);
+      return `<tr><td><input type="checkbox" data-inc="${i}" ${IMP.include[i] ? "checked" : ""}></td><td>${esc(c.quickbooksName)}</td><td>${esc(c.businessName)}</td><td>${esc(c.email || "")}</td>
+        <td>${esc(c.mobile ? fmtPhone(c.mobile) : c.phone || "")}</td><td>${ex ? '<span class="pill">update</span>' : '<span class="pill ok">new</span>'}</td></tr>`;
+    }).join("")}</table>`;
+  }
+  view.innerHTML = `
+    <div class="toolbar"><button class="btn small ghost" id="impBack">← Back</button><b>${def.title}</b><span class="count">${IMP.rows.length} rows</span></div>
+    <div class="form-card"><h3 style="margin:0 0 8px">Match the columns</h3>
+      <table class="map">${def.fields.map((f) => `<tr><td>${f.label}${f.required ? " *" : ""}</td><td><select data-map="${f.key}">${opts(IMP.map[f.key])}</select></td></tr>`).join("")}</table></div>
+    ${mapped ? `<div class="toolbar"><span class="count" id="incCount"></span><span class="spacer"></span>
+      <button class="btn small ghost" id="incAll">Select all</button><button class="btn small ghost" id="incNone">Select none</button><button class="btn" id="doImport">Import</button></div>
+      <div class="preview-table">${preview}</div>` : `<div class="empty">Pick which column holds the ${def.fields.find((f) => f.required).label}.</div>`}`;
+  const upd = () => { const n = IMP.include.filter(Boolean).length; const el = $("#incCount", view); if (el) el.textContent = `${n} selected`; };
+  upd();
+  $("#impBack", view).onclick = () => { IMP.kind = null; render(); };
+  $$("[data-map]", view).forEach((s) => (s.onchange = () => { IMP.map[s.dataset.map] = Number(s.value); IMP.cats = []; render(); }));
+  $$("[data-inc]", view).forEach((c) => (c.onchange = () => { IMP.include[c.dataset.inc] = c.checked; upd(); }));
+  $$("[data-cat]", view).forEach((s) => (s.onchange = () => (IMP.cats[s.dataset.cat] = s.value)));
+  if (!mapped) return;
+  $("#incAll", view).onclick = () => { IMP.include = IMP.include.map(() => true); render(); };
+  $("#incNone", view).onclick = () => { IMP.include = IMP.include.map(() => false); render(); };
+  $("#doImport", view).onclick = () => guarded($("#doImport", view), () => (IMP.kind === "products" ? importProducts() : importClients()));
+}
+
+function clientFromRow(r) {
+  const display = cell(r, "displayName");
+  const company = cell(r, "businessName");
+  const contact = [cell(r, "contactName"), cell(r, "lastName")].filter(Boolean).join(" ");
+  const emailRaw = cell(r, "email").split(/[,;\s]+/)[0] || "";
+  const email = validEmail(emailRaw) ? emailRaw.toLowerCase() : null;
+  const mobile = toE164(cell(r, "mobile")) || null;
+  const phone = cell(r, "phone");
+  return { quickbooksName: display, businessName: company || display, contactName: contact && contact !== (company || display) ? contact : "", email, mobile, phone };
+}
+function existingClientFor(c) {
+  return get("clients").find((x) => x.quickbooksName && norm(x.quickbooksName) === norm(c.quickbooksName)) || findClientMatch({ email: c.email, mobile: c.mobile, businessName: c.businessName });
+}
+
+async function importClients() {
+  const rows = [];
+  IMP.rows.forEach((r, i) => {
+    if (!IMP.include[i]) return;
+    const c = clientFromRow(r); if (!c.quickbooksName) return;
+    const ex = existingClientFor(c);
+    // Never touch consent on import; only fill contact gaps.
+    const data = ex
+      ? { quickbooksName: c.quickbooksName, email: ex.email || c.email, mobile: ex.mobile || c.mobile, phone: ex.phone || c.phone || null, contactName: ex.contactName || c.contactName }
+      : { ...c, phone: c.phone || null, channel: c.mobile ? "text" : c.email ? "email" : "none", standingOrder: false, active: true, optIn: {}, orderGuideToken: randomToken(), source: "quickbooks-import" };
+    rows.push({ id: ex?.id, data });
+  });
+  if (!rows.length) return toast("Nothing selected");
+  if (!confirm(`Import ${rows.length} clients? (${rows.filter((r) => r.id).length} update existing.)`)) return;
+  await S.saveMany("clients", rows);
+  IMP.kind = null; TAB = "clients"; history.replaceState(null, "", "#clients"); render(true);
+  toast(`Imported ${rows.length} clients`);
+}
+
+async function importProducts() {
+  const aliases = get("productAliases");
+  const plan = [];
+  IMP.rows.forEach((r, i) => {
+    if (!IMP.include[i]) return;
+    const name = cell(r, "name"); if (!name) return;
+    const known = aliases.find((a) => a.aliasKey === norm(name));
+    const cat = IMP.cats[i] || guessCategory(name);
+    const cu = CATEGORIES.find((c) => c.id === cat).sellUnit;
+    const price = num(cell(r, "price"));
+    plan.push({ name, known, data: known
+      ? { quickbooksName: name, ...(price != null ? { currentPrice: price } : {}) }
+      : { name, category: cat, buyUnit: cu, sellUnit: cu, conversionFactor: 1, currentPrice: price, targetMargin: 0.4, description: cell(r, "description"), sku: cell(r, "sku") || null, quickbooksName: name, active: true, seasonal: false } });
+  });
+  if (!plan.length) return toast("Nothing selected");
+  if (!confirm(`Import ${plan.length} products? (${plan.filter((p) => p.known).length} update existing.) Check units afterwards: truffles default to oz, mushrooms to lb.`)) return;
+  const ids = await S.saveMany("products", plan.map((p) => ({ id: p.known?.productId, data: p.data })));
+  const newAliases = plan.map((p, i) => (p.known ? null : { data: { aliasText: p.name, aliasKey: norm(p.name), source: "quickbooks", productId: ids[i] } })).filter(Boolean);
+  if (newAliases.length) await S.saveMany("productAliases", newAliases);
+  IMP.kind = null; TAB = "products"; history.replaceState(null, "", "#products"); render(true);
+  toast(`Imported ${plan.length} products`);
+}

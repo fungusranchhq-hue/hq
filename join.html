@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join the Pick List · Fungus Ranch</title>
+<meta name="description" content="Sign up for the Fungus Ranch weekly pick list by email or text: fresh truffles, mushrooms and seasonal specialty items for chefs.">
+<link rel="icon" href="assets/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="site-head"><img src="assets/logo-light.png" alt="Fungus Ranch"></header>
+<nav class="site-nav">
+  <a href="./join.html" aria-current="page">Join the pick list</a>
+  <a href="./privacy.html">Privacy policy</a>
+  <a href="./sms-terms.html">SMS terms</a>
+</nav>
+
+<main class="doc">
+  <h1>Get the weekly pick list</h1>
+  <p>Every Tuesday, Fungus Ranch sends chefs what's in this week: fresh truffles, wild and cultivated mushrooms, and seasonal specialty items, with prices and a link to order. Order by Thursday for the following Wednesday's delivery.</p>
+
+  <form id="join" class="form-card" novalidate>
+    <div class="field">
+      <label for="name">Your name</label>
+      <input id="name" name="name" type="text" autocomplete="name" required>
+    </div>
+    <div class="field">
+      <label for="business">Restaurant or business</label>
+      <input id="business" name="business" type="text" autocomplete="organization" required>
+    </div>
+    <div class="field">
+      <label for="email">Email <span class="hint">(for the email pick list)</span></label>
+      <input id="email" name="email" type="email" autocomplete="email" inputmode="email">
+    </div>
+    <div class="field">
+      <label for="mobile">Mobile number <span class="hint">(for the text pick list)</span></label>
+      <input id="mobile" name="mobile" type="tel" autocomplete="tel" inputmode="tel" placeholder="(555) 555-5555">
+    </div>
+
+    <div class="check">
+      <input id="emailConsent" name="emailConsent" type="checkbox">
+      <label for="emailConsent">Email me the Fungus Ranch weekly pick list. I can unsubscribe at any time using the link in any email.</label>
+    </div>
+
+    <div class="check">
+      <input id="smsConsent" name="smsConsent" type="checkbox">
+      <label for="smsConsent">I agree to receive recurring automated marketing and order-related text messages from Fungus Ranch LLC at the mobile number above, including our weekly pick list. Consent is not a condition of purchase. Message frequency varies, typically 1–4 messages per week. Message and data rates may apply. Reply STOP to opt out or HELP for help. See our <a href="./sms-terms.html" target="_blank">SMS Terms</a> and <a href="./privacy.html" target="_blank">Privacy Policy</a>.</label>
+    </div>
+
+    <!-- spam trap: real people never see or fill this -->
+    <div aria-hidden="true" style="position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden">
+      <label for="website">Website</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off">
+    </div>
+
+    <div id="formMsg" class="msg" hidden role="status"></div>
+    <button class="btn" type="submit" id="submitBtn">Sign me up</button>
+    <p class="fine" style="margin-top:16px">We'll never sell your information or share your mobile number for anyone else's marketing. Questions? Email <a href="mailto:fungusranchhq@gmail.com">fungusranchhq@gmail.com</a>.</p>
+  </form>
+
+  <div id="done" class="form-card" hidden>
+    <h2 style="margin-top:0">You're on the list.</h2>
+    <p id="doneText">Look out for the pick list on Tuesday.</p>
+  </div>
+</main>
+
+<footer class="site-foot">
+  © 2026 Fungus Ranch LLC · <a href="./privacy.html">Privacy</a> · <a href="./sms-terms.html">SMS terms</a>
+</footer>
+
+<script type="module">
+import { firebaseConfig, BUSINESS_ID, FIREBASE_VERSION, isConfigured } from "./js/firebase-config.js";
+
+const $ = (id) => document.getElementById(id);
+const form = $("join");
+const msg = $("formMsg");
+
+function show(text, kind = "err") {
+  msg.textContent = text; msg.className = "msg " + kind; msg.hidden = false;
+}
+
+// Normalise US numbers to E.164 (+1XXXXXXXXXX). Returns null if it isn't a valid US mobile shape.
+function toE164(raw) {
+  const d = (raw || "").replace(/\D/g, "");
+  if (d.length === 10) return "+1" + d;
+  if (d.length === 11 && d.startsWith("1")) return "+" + d;
+  return null;
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  msg.hidden = true;
+  if (form.website.value) return; // bot
+
+  const name = form.name.value.trim();
+  const business = form.business.value.trim();
+  const email = form.email.value.trim().toLowerCase();
+  const mobileRaw = form.mobile.value.trim();
+  const emailConsent = form.emailConsent.checked;
+  const smsConsent = form.smsConsent.checked;
+
+  if (!name || !business) return show("Please add your name and your restaurant or business.");
+  if (!emailConsent && !smsConsent) return show("Tick at least one box: email, text or both.");
+  if (emailConsent && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return show("Please enter a valid email address for the email pick list.");
+  const mobile = mobileRaw ? toE164(mobileRaw) : null;
+  if (smsConsent && !mobile) return show("Please enter a valid 10-digit US mobile number for the text pick list.");
+  if (mobileRaw && !mobile) return show("That mobile number doesn't look right. Use a 10-digit US number.");
+
+  const channel = emailConsent && smsConsent ? "both" : smsConsent ? "text" : "email";
+  const consentText = smsConsent ? form.querySelector('label[for="smsConsent"]').textContent.trim() : null;
+
+  const btn = $("submitBtn");
+  btn.disabled = true; btn.textContent = "Signing you up…";
+  try {
+    if (!isConfigured()) {
+      // Database not connected yet: hand the sign-up (with the exact consent wording) to email instead.
+      const body = [
+        `Name: ${name}`, `Business: ${business}`, `Email: ${email || "-"}`, `Mobile: ${mobile || "-"}`,
+        `Pick list by: ${channel}`, `Email consent: ${emailConsent ? "yes" : "no"}`, `Text consent: ${smsConsent ? "yes" : "no"}`,
+        smsConsent ? `\nConsent I agreed to:\n${consentText}` : "", `\nSigned up: ${new Date().toString()}`,
+      ].join("\n");
+      location.href = `mailto:fungusranchhq@gmail.com?subject=${encodeURIComponent("Pick list sign-up: " + business)}&body=${encodeURIComponent(body)}`;
+      form.hidden = true;
+      $("doneText").textContent = "Your email app should open with your sign-up filled in. Just press send and we'll add you. If nothing opened, email fungusranchhq@gmail.com.";
+      $("done").querySelector("h2").textContent = "Almost done: send the email";
+      $("done").hidden = false;
+      return;
+    }
+    const v = FIREBASE_VERSION;
+    const { initializeApp } = await import(`https://www.gstatic.com/firebasejs/${v}/firebase-app.js`);
+    const { getFirestore, collection, addDoc, serverTimestamp } = await import(`https://www.gstatic.com/firebasejs/${v}/firebase-firestore.js`);
+    const db = getFirestore(initializeApp(firebaseConfig));
+    await addDoc(collection(db, "optInRequests"), {
+      businessId: BUSINESS_ID,
+      name, business,
+      email: email || null,
+      mobile: mobile || null,
+      channel,
+      emailConsent, smsConsent,
+      smsConsentText: consentText,
+      method: "web-form",
+      pageUrl: location.href,
+      userAgent: navigator.userAgent.slice(0, 300),
+      status: "new",
+      createdAt: serverTimestamp(),
+    });
+    form.hidden = true;
+    $("doneText").textContent = smsConsent
+      ? "Thanks! We'll text you a welcome message to confirm. Reply STOP any time to opt out. The pick list goes out on Tuesdays."
+      : "Thanks! Look out for the pick list in your inbox on Tuesday.";
+    $("done").hidden = false;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch (err) {
+    console.error(err);
+    show("Something went wrong saving your sign-up. Please try again, or email fungusranchhq@gmail.com.");
+  } finally {
+    btn.disabled = false; btn.textContent = "Sign me up";
+  }
+});
+</script>
+</body>
+</html>

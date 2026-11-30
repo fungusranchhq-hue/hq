@@ -1,0 +1,29 @@
+rules_version = '2';
+// Paths: /{businessId}/products/..., /{businessId}/invoices/..., /{businessId}/pickLists/...
+service firebase.storage {
+  match /b/{bucket}/o {
+    function staffBusiness() {
+      return firestore.get(/databases/(default)/documents/staff/$(request.auth.token.email.lower())).data.businessId;
+    }
+    function isStaffOf(b) {
+      return request.auth != null && request.auth.token.email_verified == true
+        && firestore.exists(/databases/(default)/documents/staff/$(request.auth.token.email.lower()))
+        && staffBusiness() == b;
+    }
+    // Product + pick list photos are shown in public emails and pages.
+    match /{businessId}/products/{rest=**} {
+      allow read: if true;
+      allow write: if isStaffOf(businessId) && request.resource.size < 15 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+    }
+    match /{businessId}/pickLists/{rest=**} {
+      allow read: if true;
+      allow write: if isStaffOf(businessId) && request.resource.size < 15 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+    }
+    // Invoices and everything else: staff only.
+    match /{businessId}/{rest=**} {
+      allow read, write: if isStaffOf(businessId) && (request.resource == null || request.resource.size < 25 * 1024 * 1024);
+    }
+  }
+}

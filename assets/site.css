@@ -1,0 +1,96 @@
+/* Fungus Ranch — shared styles for public pages and the HQ app */
+:root {
+  --ink: #111111;
+  --ink-soft: #3d3d3d;
+  --muted: #6e6e6e;
+  /* Brand: black, white, red. (Variable names kept as "gold" = the accent color.) */
+  --gold: #c8102e;
+  --gold-deep: #9e0c24;
+  --gold-wash: #fbe9ec;
+  --paper: #ffffff;
+  --card: #ffffff;
+  --line: #e4e4e4;
+  --ok: #3d7a4a;
+  --warn: #b5651d;
+  --bad: #a83a32;
+  --radius: 12px;
+  --font: "Outfit", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.6;
+}
+a { color: var(--gold-deep); }
+a:hover { color: var(--ink); }
+
+/* ---------- Public page chrome ---------- */
+.site-head {
+  background: var(--ink); border-bottom: 4px solid var(--gold);
+  padding: 22px 16px 18px;
+  text-align: center;
+}
+.site-head img { width: min(260px, 70vw); height: auto; display: block; margin: 0 auto; }
+.site-nav {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 18px;
+  padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--card);
+  font-size: 15px;
+}
+.site-nav a { text-decoration: none; color: var(--ink-soft); font-weight: 500; }
+.site-nav a[aria-current="page"] { color: var(--ink); border-bottom: 2px solid var(--gold); }
+.doc { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+.doc h1 { font-size: 34px; line-height: 1.15; margin: 0 0 6px; letter-spacing: -0.01em; }
+.doc .updated { color: var(--muted); font-size: 15px; margin: 0 0 28px; }
+.doc h2 { font-size: 22px; margin: 36px 0 8px; }
+.doc h3 { font-size: 18px; margin: 24px 0 6px; }
+.doc ul { padding-left: 22px; }
+.doc li { margin: 4px 0; }
+.callout {
+  background: var(--gold-wash); border-left: 4px solid var(--gold);
+  padding: 14px 18px; border-radius: 0 var(--radius) var(--radius) 0; margin: 20px 0;
+}
+.site-foot {
+  border-top: 1px solid var(--line); padding: 24px 16px 40px; text-align: center;
+  color: var(--muted); font-size: 14px;
+}
+.site-foot a { color: var(--muted); }
+
+/* ---------- Forms ---------- */
+.form-card {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 24px; margin: 24px 0;
+}
+.field { margin: 0 0 16px; }
+.field label { display: block; font-weight: 600; font-size: 15px; margin: 0 0 6px; }
+.field .hint { font-weight: 400; color: var(--muted); }
+input[type=text], input[type=tel], input[type=email], input[type=number], input[type=search],
+input[type=url], select, textarea {
+  width: 100%; font: inherit; font-size: 16px; color: var(--ink);
+  padding: 11px 12px; border: 1px solid #c9c9c9; border-radius: 8px; background: #fff;
+}
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--gold); outline-offset: 1px; border-color: var(--gold-deep); }
+.check { display: flex; gap: 12px; align-items: flex-start; margin: 14px 0; }
+.check input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; accent-color: var(--ink); }
+.check label { font-size: 15px; line-height: 1.5; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font: inherit; font-weight: 600; font-size: 16px; cursor: pointer;
+  padding: 12px 22px; border-radius: 999px; border: 1px solid var(--ink);
+  background: var(--ink); color: var(--paper); text-decoration: none;
+}
+.btn:hover { background: #000; color: #fff; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.ghost { background: transparent; color: var(--ink); }
+.btn.ghost:hover { background: var(--gold-wash); }
+.btn.gold { background: var(--gold); border-color: var(--gold-deep); color: #fff; }
+.btn.small { padding: 7px 14px; font-size: 14px; }
+.msg { padding: 12px 16px; border-radius: 8px; margin: 14px 0; font-size: 15px; }
+.msg.ok { background: #e7f2e9; color: var(--ok); }
+.msg.err { background: #f8e6e4; color: var(--bad); }
+.fine { font-size: 13px; color: var(--muted); line-height: 1.5; }
+[hidden] { display: none !important; }

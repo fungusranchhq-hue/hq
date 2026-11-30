@@ -1,0 +1,65 @@
+rules_version = '2';
+// Fungus Ranch HQ — Firestore security rules.
+// Staff are listed in /staff/{lowercased email} = { businessId, role, name }.
+// Staff docs are created from the CLI (Claude Code), never from the app.
+// Every business document carries businessId; staff only see their own business.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function staffDoc() { return get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())); }
+    function isStaff() {
+      return signedIn() && exists(/databases/$(database)/documents/staff/$(request.auth.token.email.lower()));
+    }
+    function myBusiness() { return staffDoc().data.businessId; }
+    // Read/update/delete: the stored doc must belong to my business.
+    function ownsExisting() { return isStaff() && resource.data.businessId == myBusiness(); }
+    // Create/update: the incoming doc must belong to my business (no moving docs between businesses).
+    function ownsIncoming() { return isStaff() && request.resource.data.businessId == myBusiness(); }
+
+    match /staff/{email} {
+      allow read: if signedIn() && email == request.auth.token.email.lower();
+      allow write: if false;
+    }
+
+    match /businesses/{businessId} {
+      allow read: if isStaff() && businessId == myBusiness();
+      allow update: if isStaff() && businessId == myBusiness()
+                    && request.resource.data.businessId == businessId;
+      allow create, delete: if false;
+    }
+
+    // Staff-only business data.
+    function bizColl(c) {
+      return c in ['products','productAliases','suppliers','purchases','purchaseLines',
+                   'lots','movements','preserveProjects','clients','sales','saleLines',
+                   'pickLists','orders','auditLog'];
+    }
+    match /{coll}/{docId} {
+      allow read, delete: if bizColl(coll) && ownsExisting();
+      allow create: if bizColl(coll) && ownsIncoming();
+      allow update: if bizColl(coll) && ownsExisting() && ownsIncoming();
+    }
+
+    // Public opt-in form: anyone may create one well-formed sign-up. Nobody public may read.
+    match /optInRequests/{id} {
+      allow read, update, delete: if ownsExisting();
+      allow create: if (
+        request.resource.data.keys().hasOnly(['businessId','name','business','email','mobile','channel',
+          'emailConsent','smsConsent','smsConsentText','method','pageUrl','userAgent','status','createdAt'])
+        && request.resource.data.businessId is string && request.resource.data.businessId.size() < 64
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() < 120
+        && request.resource.data.business is string && request.resource.data.business.size() > 0 && request.resource.data.business.size() < 160
+        && (request.resource.data.email == null || (request.resource.data.email is string && request.resource.data.email.size() < 200))
+        && (request.resource.data.mobile == null || (request.resource.data.mobile is string && request.resource.data.mobile.matches('^\\+1[0-9]{10}$')))
+        && request.resource.data.channel in ['email','text','both']
+        && request.resource.data.emailConsent is bool && request.resource.data.smsConsent is bool
+        && (request.resource.data.emailConsent || request.resource.data.smsConsent)
+        && (!request.resource.data.smsConsent || request.resource.data.mobile is string)
+        && request.resource.data.status == 'new'
+        && request.resource.data.method == 'web-form'
+        && request.resource.data.createdAt == request.time
+      ) || ownsIncoming();
+    }
+  }
+}

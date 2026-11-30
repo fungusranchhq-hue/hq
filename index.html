@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fungus Ranch HQ</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#111111">
+<link rel="icon" href="assets/icon.png">
+<link rel="apple-touch-icon" href="assets/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body class="app">
+<header class="topbar">
+  <img src="assets/logo-light.png" alt="Fungus Ranch" class="topbar-logo">
+  <span class="topbar-title">HQ</span>
+  <span class="spacer"></span>
+  <span id="who" class="who"></span>
+  <button id="signOut" class="btn ghost small" hidden>Sign out</button>
+</header>
+
+<nav id="tabs" class="tabs" hidden>
+  <button data-tab="products" class="on">Products</button>
+  <button data-tab="clients">Clients <span id="optinBadge" class="badge" hidden></span></button>
+  <button data-tab="suppliers">Suppliers</button>
+  <button data-tab="aliases">Aliases</button>
+  <button data-tab="import">Import</button>
+</nav>
+
+<main id="main" class="wrap">
+  <section id="gate" class="gate">
+    <h1>Fungus Ranch HQ</h1>
+    <p id="gateText">Sign in with your Google account.</p>
+    <button id="signIn" class="btn">Sign in with Google</button>
+  </section>
+  <section id="view" hidden></section>
+</main>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true">
+    <div class="sheet-head"><h2 id="sheetTitle"></h2><button class="btn ghost small" data-close>Close</button></div>
+    <div id="sheetBody"></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<footer class="build">build 2026-11-30 #1</footer>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
