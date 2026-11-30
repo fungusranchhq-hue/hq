@@ -231,3 +231,7 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .big-pull span { font-weight: 600; } .big-pull b { font-size: 28px; }
 .legend { flex-wrap: wrap; gap: 6px 14px; }
 .legend span { white-space: nowrap; }
+
+.drew-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.drew-row label { font-weight: 600; display: grid; }
+.money-in.big input { width: 110px; font-size: 18px; font-weight: 700; padding: 8px 10px; }
