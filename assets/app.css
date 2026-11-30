@@ -214,3 +214,14 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .tbl tr.cur td { background: #fff8f8; }
 .tbl td.neg { color: var(--bad); }
 .pay-settings select { width: auto; padding: 6px 8px; margin-left: 4px; }
+
+.pay-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.pay-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.pay-card.ok { border-color: var(--ok); }
+.wf { position: relative; display: flex; height: 14px; background: #eee; border-radius: 4px; overflow: hidden; margin: 8px 0; min-width: 100px; }
+.wf-o { background: #111; } .wf-s { background: var(--gold); } .wf-l { background: var(--ok); }
+.wf-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #999; } .wf-mark.t { background: #555; }
+.wf-rows { display: grid; gap: 3px; font-size: 14px; }
+.wf-rows > div { display: flex; justify-content: space-between; gap: 10px; }
+.wf-rows .neg, .neg { color: var(--bad); }
+.sw.o { background: #111; } .sw.s { background: var(--gold); } .sw.l { background: var(--ok); }
