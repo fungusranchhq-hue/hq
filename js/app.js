@@ -78,7 +78,7 @@ async function guarded(btn, fn) {
     if (!staff) { showGate(`${me.email} isn't on the Fungus Ranch staff list yet. Ask Claude to add you.`, true); return; }
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
-    $("#signOut").hidden = false; $("#signOut").textContent = S.demo ? "Reset demo" : "Sign out";
+    $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
     ["products", "productAliases", "suppliers", "clients"].forEach((c) => S.watch(c));
     S.watch("optInRequests", [["status", "==", "new"]]);
     ["products", "productAliases", "suppliers", "clients", "optInRequests"].forEach((c) => subscribe(c, () => render()));

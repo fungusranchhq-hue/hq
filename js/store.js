@@ -104,7 +104,7 @@ function demoBackend() {
   return {
     demo: true,
     onAuth(cb) { setTimeout(() => cb(me, me.staff), 0); },
-    signIn() {}, signOut() { localStorage.removeItem(KEY); location.reload(); },
+    signIn() {}, signOut() { location.reload(); },
     watch(coll) { refresh(coll); },
     async save(coll, id, d) {
       id = id || randomToken(20);
