@@ -191,3 +191,6 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .recip .grow { flex: 1; min-width: 0; display: grid; }
 .recip .chans { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .send-actions { display: flex; gap: 10px; flex-wrap: wrap; position: sticky; bottom: 0; background: var(--paper); padding: 10px 0; }
+
+.send-actions { position: static !important; padding: 4px 0 10px; }
+.recips { max-height: none; }
