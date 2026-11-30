@@ -36,7 +36,8 @@ function enrichedLines() {
   const products = new Map(X.get("products").map((p) => [p.id, p]));
   return X.get("saleLines").filter((l) => !l.void).map((l) => {
     const p = l.productId ? products.get(l.productId) : null;
-    const unitCost = l.matchedUnitCost ?? p?.currentCost ?? null; // matchedUnitCost: FIFO lot cost (Phase 2/3)
+    // FIFO lot cost when matched; otherwise the cost that was in effect on the sale date (price history)
+    const unitCost = l.matchedUnitCost ?? (l.productId ? X.valueAt(l.productId, "cost", l.date) : null) ?? p?.currentCost ?? null;
     const cogs = l.kind === "product" && unitCost != null && l.quantity != null ? unitCost * l.quantity : null;
     return { ...l, product: p, unitCost, cogs };
   });
@@ -161,7 +162,7 @@ export function renderDashboard(view) {
 
     <div class="section-title">Other income · ${label}</div>
     <div class="kv">Card fees passed on ${money(s.other.fee)} · Shipping ${money(s.other.shipping)} · Mycopop sold through Fungus Ranch ${money(s.other.mycopop)} <span class="fine">(kept out of product margins)</span></div>
-    <p class="fine" style="margin-top:18px">Sales come from QuickBooks invoices (imported ${esc(lastImport())}). COGS = quantity × each product's current cost, until supplier invoices are tracked by lot. Overhead (rent, gas, software) is not included.</p>
+    <p class="fine" style="margin-top:18px">Sales come from QuickBooks invoices (imported ${esc(lastImport())}). COGS = quantity × the product's cost in effect on each sale's date (see a product's price &amp; cost history). Overhead (rent, gas, software) is not included.</p>
   `;
   X.$("#dashPeriod", view).onchange = (e) => { UI.period = e.target.value; X.render(); };
   X.$("#dashSort", view).onchange = (e) => { UI.dashSort = e.target.value; X.render(); };

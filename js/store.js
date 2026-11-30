@@ -80,6 +80,7 @@ async function firebaseBackend() {
         cb(me, staff);
       });
     },
+    idToken() { return auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null); },
     keepSignedIn(v) { if (v === undefined) return keep(); try { localStorage.setItem(KEEP, v ? "1" : "0"); } catch {} },
     async signIn() {
       // Pop-up only. Redirect sign-in loops on iPhones because the auth page is on a different domain.

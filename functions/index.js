@@ -8,9 +8,23 @@ import functions from "@google-cloud/functions-framework";
 import Anthropic from "@anthropic-ai/sdk";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { getAuth } from "firebase-admin/auth";
 
 const BID = "fungus-ranch";
-const db = getFirestore(initializeApp(), "fungus-ranch");
+const adminApp = initializeApp();
+const db = getFirestore(adminApp, "fungus-ranch");
+const ALLOWED_ORIGINS = ["https://fungusranchhq-hue.github.io", "http://localhost:5178"];
+
+// The HQ app calls this with the signed-in staff member's Firebase ID token (photo / PDF scan).
+async function staffFromToken(req) {
+  const m = (req.get("authorization") || "").match(/^Bearer (.+)$/);
+  if (!m) return null;
+  const t = await getAuth(adminApp).verifyIdToken(m[1]);
+  if (!t.email || !t.email_verified) return null;
+  const email = t.email.toLowerCase();
+  const s = await db.collection("staff").doc(email).get();
+  return s.exists && s.get("businessId") === BID ? email : null;
+}
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_KEY });
 
 const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -83,13 +97,22 @@ async function readContent(blocks, hint) {
 }
 
 async function loadMaps() {
-  const [aliases, clients, suppliers] = await Promise.all(["productAliases", "clients", "suppliers"].map((c) => db.collection(c).where("businessId", "==", BID).get()));
+  const [aliases, clients, suppliers, staff] = await Promise.all(["productAliases", "clients", "suppliers", "staff"].map((c) => db.collection(c).where("businessId", "==", BID).get()));
   const alias = new Map(aliases.docs.map((d) => [d.get("aliasKey"), d.get("productId")]));
   const clientByName = new Map();
   clients.docs.forEach((d) => { for (const n of [d.get("quickbooksName"), d.get("businessName")]) if (n) clientByName.set(norm(n), d.id); });
   const supplierByEmail = new Map();
   suppliers.docs.forEach((d) => (d.get("invoiceEmails") || []).forEach((e) => supplierByEmail.set(String(e).toLowerCase(), { id: d.id, name: d.get("name") })));
-  return { alias, clientByName, supplierByEmail };
+  // For invoices forwarded by staff: match the printed seller name against supplier names and "also known as" names.
+  const supplierNames = suppliers.docs.map((d) => ({ id: d.id, name: d.get("name"),
+    keys: [d.get("name"), ...(d.get("aka") || [])].map(norm).filter((k) => k.length >= 4) }));
+  const staffEmails = new Set(staff.docs.map((d) => d.id.toLowerCase()));
+  return { alias, clientByName, supplierByEmail, supplierNames, staffEmails };
+}
+function supplierForSeller(seller, maps) {
+  const s = norm(seller);
+  if (!s) return null;
+  return maps.supplierNames.find((x) => x.keys.some((k) => s.includes(k) || k.includes(s))) || null;
 }
 const kindOf = (item) => { const n = item.toLowerCase(); return /cc fee|late fee/.test(n) ? "fee" : /shipping/.test(n) ? "shipping" : /mycopop/.test(n) ? "mycopop" : "product"; };
 
@@ -146,9 +169,19 @@ async function recordPurchase(inv, msg, supplier, maps) {
 }
 
 functions.http("frIngestInvoice", async (req, res) => {
+  const origin = req.get("origin");
+  if (ALLOWED_ORIGINS.includes(origin)) { res.set("Access-Control-Allow-Origin", origin); res.set("Vary", "Origin"); }
+  if (req.method === "OPTIONS") { res.set("Access-Control-Allow-Methods", "POST"); res.set("Access-Control-Allow-Headers", "Authorization, Content-Type"); res.set("Access-Control-Max-Age", "3600"); return res.status(204).send(""); }
   if (req.method !== "POST") return res.status(405).send("POST only");
-  if (!process.env.INGEST_SECRET || req.get("x-hq-secret") !== process.env.INGEST_SECRET) return res.status(403).send("forbidden");
+  const staffEmail = await staffFromToken(req).catch(() => null);
+  const viaSecret = !!process.env.INGEST_SECRET && req.get("x-hq-secret") === process.env.INGEST_SECRET;
+  if (!staffEmail && !viaSecret) return res.status(403).send("forbidden");
   const msg = req.body || {};
+  if (staffEmail) { // scanned in the app: treat like a staff forward
+    msg.from = staffEmail; msg.subject = msg.subject || "Scanned in HQ app";
+    msg.messageId = msg.messageId || `app-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    msg.date = msg.date || new Date().toISOString();
+  }
   if (!msg.messageId) return res.status(400).send("messageId required");
   const logRef = db.collection("inbox").doc(String(msg.messageId).replace(/[^\w-]/g, "_"));
   const prior = await logRef.get();
@@ -156,8 +189,12 @@ functions.http("frIngestInvoice", async (req, res) => {
 
   const fromEmail = emailOf(msg.from);
   const maps = await loadMaps();
-  const supplier = maps.supplierByEmail.get(fromEmail) || null;
-  const route = isQuickBooks(msg.from, msg.subject) ? "sale" : supplier ? "purchase" : "review";
+  // In the app, staff can pick the supplier when the reader couldn't tell who it was from.
+  const picked = staffEmail && msg.supplierId ? maps.supplierNames.find((x) => x.id === msg.supplierId) : null;
+  const supplier = picked || maps.supplierByEmail.get(fromEmail) || null;
+  // Staff (or anyone @fungusranch.com) forwarding an invoice: read it and decide from who issued it.
+  const isStaff = maps.staffEmails.has(fromEmail) || /@fungusranch\.com$/.test(fromEmail) || fromEmail === "fungusranchhq@gmail.com";
+  const route = isQuickBooks(msg.from, msg.subject) ? "sale" : supplier ? "purchase" : isStaff ? "forward" : "review";
   const base = { businessId: BID, from: msg.from || "", fromEmail, subject: msg.subject || "", date: msg.date || null,
                  gmailThreadId: msg.threadId || null, route, receivedAt: FieldValue.serverTimestamp() };
   if (route === "review") {
@@ -171,15 +208,25 @@ functions.http("frIngestInvoice", async (req, res) => {
       : route === "sale" && msg.bodyText ? [{ filename: "(email text)", mimeType: "text/plain", text: msg.bodyText }] : [];
     for (const att of atts) {
       if (!att.text && !/pdf|image\//i.test(att.mimeType || "") && !/\.(pdf|jpe?g|png|heic)$/i.test(att.filename || "")) continue;
+      // Skip tiny images (email signature logos, icons): a photographed invoice is far bigger than 40 KB.
+      if (/image\//i.test(att.mimeType || "") && (att.data || "").length * 0.75 < 40000) continue;
       const inv = await readInvoice(att, `From ${msg.from}; subject "${msg.subject}"`);
       if (!inv.isInvoice) { results.push({ type: "skipped", file: att.filename, reason: "not an invoice" }); continue; }
-      results.push(route === "sale" ? await recordSale(inv, msg, maps) : await recordPurchase(inv, msg, supplier, maps));
+      if (route === "sale") { results.push(await recordSale(inv, msg, maps)); continue; }
+      if (route === "purchase") { results.push(await recordPurchase(inv, msg, supplier, maps)); continue; }
+      // forward: our own invoice → sale; a known supplier's → purchase; otherwise hold for review with what was read
+      if (/fungus ranch/i.test(inv.seller)) { results.push(await recordSale(inv, msg, maps)); continue; }
+      const sup = supplierForSeller(inv.seller, maps);
+      if (sup) { results.push(await recordPurchase(inv, msg, sup, maps)); continue; }
+      results.push({ type: "unknown-supplier", file: att.filename, seller: inv.seller, invoiceNumber: inv.invoiceNumber, total: inv.total, lines: inv.lines.length });
     }
-    await logRef.set({ ...base, status: results.length ? "done" : "review", results, note: results.length ? "" : "No readable PDF or photo attached." }, { merge: true });
+    const needsReview = !results.length || results.some((r) => r.type === "unknown-supplier");
+    await logRef.set({ ...base, status: needsReview ? "review" : "done", results,
+      note: !results.length ? "No readable PDF or photo attached." : needsReview ? "Invoice from a seller that isn't on the Suppliers tab yet. Add the supplier (or its name under 'Also known as') and resend." : "" }, { merge: true });
     res.json({ ok: true, route, results });
   } catch (e) {
     console.error(e);
-    await logRef.set({ ...base, status: "error", error: String(e.message || e) }, { merge: true });
+    await logRef.set({ ...base, status: "error", error: String(e.message || e) }, { merge: true }).catch(() => {});
     res.status(500).json({ ok: false, error: String(e.message || e) });
   }
 });

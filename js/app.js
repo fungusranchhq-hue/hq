@@ -2,6 +2,7 @@
 import { connect, subscribe, get, randomToken, syncState } from "./store.js";
 import { parseCSV, findHeaderRow, guessColumn } from "./csv.js";
 import { initViews2, renderDashboard, renderPickList, clientHistoryHtml, publishGuide } from "./views2.js";
+import { initViews3, renderPurchases } from "./views3.js";
 
 // ---------- tiny helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -99,10 +100,14 @@ async function guarded(btn, fn) {
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
-    initViews2({ $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias });
-    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses"].forEach((c) => S.watch(c));
+    const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent };
+    initViews2(ctx); initViews3(ctx);
+    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory"].forEach((c) => S.watch(c));
+    S.watch("inbox", [["status", "in", ["review", "error"]]]);
     S.watch("optInRequests", [["status", "==", "new"]]);
-    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
+    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
+    const apBadge = () => { const n = get("purchases").filter((p) => p.status !== "logged").length + get("inbox").length; const b = $("#apBadge"); b.hidden = !n; b.textContent = n; };
+    subscribe("purchases", apBadge); subscribe("inbox", apBadge);
     subscribe("optInRequests", (rows) => { const n = rows.filter((r) => r.status === "new").length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; });
     const t = (location.hash || "").slice(1); if (t) TAB = t;
     render();
@@ -168,7 +173,7 @@ function render(scrollTop = false) {
   // keep focus + caret in the search box across live re-renders
   const active = document.activeElement; const focusId = active && view.contains(active) ? active.id : null;
   const caret = focusId && active.selectionStart;
-  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, dashboard: renderDashboard, picklist: renderPickList, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
+  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, dashboard: renderDashboard, picklist: renderPickList, purchases: renderPurchases, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
   if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
   if (scrollTop) window.scrollTo(0, 0);
 }
@@ -253,7 +258,10 @@ function editProduct(id) {
         <div class="field"><label>Sell units per buy unit</label><input name="conversionFactor" type="number" step="any" min="0" inputmode="decimal" value="${p.conversionFactor ?? 1}"><div class="fine" id="convHint"></div></div>
         <div class="field"><label>Target margin %</label><input name="targetMargin" type="number" step="1" min="0" max="95" inputmode="numeric" value="${p.targetMargin != null ? Math.round(p.targetMargin * 100) : 40}"></div>
       </div>
+      <div class="field" id="effRow" hidden><label>Price/cost change takes effect <span class="hint">(sales before this date keep the old numbers)</span></label>
+        <input name="effectiveFrom" type="date" value="${todayISO().slice(0, 10)}" max="${todayISO().slice(0, 10)}"></div>
       <div id="marginBox" class="callout" style="margin:4px 0 16px"></div>
+      ${id ? `<details class="hist"><summary>Price &amp; cost history (${historyFor(id).length})</summary><div id="histBody"></div></details>` : ""}
       <div class="field"><label>Pick list blurb <span class="hint">(optional)</span></label><textarea name="description" rows="2">${esc(p.description || "")}</textarea></div>
       <div class="check"><input type="checkbox" id="pActive" name="active" ${p.active !== false ? "checked" : ""}><label for="pActive">Active (shows up when building the pick list)</label></div>
       <div class="check"><input type="checkbox" id="pSeasonal" name="seasonal" ${p.seasonal ? "checked" : ""}><label for="pSeasonal">Seasonal</label></div>
@@ -287,6 +295,15 @@ function editProduct(id) {
         · Price for ${pct(target)}: <b>${money(sug)}</b> ${sug ? `<button type="button" class="btn small ghost" id="useSug">Use</button>` : ""}</div>`;
       const u = $("#useSug", body); if (u) u.onclick = () => { f.currentPrice.value = sug.toFixed(2); updMargin(); };
     };
+    const changed = () => {
+      const c = sellCost(), pr = f.currentPrice.value === "" ? null : Number(f.currentPrice.value);
+      const dc = !id ? false : (c == null) !== (p.currentCost == null) || (c != null && Math.abs(c - p.currentCost) > 0.00005);
+      const dp = !id ? false : (pr == null) !== (p.currentPrice == null) || (pr != null && Math.abs(pr - p.currentPrice) > 0.00005);
+      return { dc, dp, c, pr };
+    };
+    const updEff = () => { const ch = changed(); $("#effRow", body).hidden = !(ch.dc || ch.dp); };
+    ["buyCost", "currentPrice", "conversionFactor"].forEach((n) => f[n].addEventListener("input", updEff));
+    if (id) renderHistory(id, $("#histBody", body));
     ["conversionFactor", "buyUnit", "sellUnit"].forEach((n) => f[n].addEventListener("input", updHint)); updHint();
     ["conversionFactor", "buyUnit", "sellUnit", "buyCost", "currentPrice", "targetMargin"].forEach((n) => { f[n].addEventListener("input", updMargin); f[n].addEventListener("change", updMargin); }); updMargin();
     f.category.onchange = () => {
@@ -329,12 +346,22 @@ function editProduct(id) {
           currentPrice: f.currentPrice.value === "" ? null : Number(f.currentPrice.value),
           buyCost: f.buyCost.value === "" ? null : Number(f.buyCost.value),
           currentCost: sellCost() == null ? null : +sellCost().toFixed(4),
-          costSource: "manual", // Phase 2: lots from supplier invoices will set this to "invoice"
+          costSource: "manual",
           targetMargin: Math.min(0.95, Math.max(0, (Number(f.targetMargin.value) || 0) / 100)),
           description: f.description.value.trim(),
           active: f.active.checked, seasonal: f.seasonal.checked,
         };
+        const ch = changed(), eff = f.effectiveFrom.value || todayISO().slice(0, 10);
         const pid = await S.save("products", id, data);
+        // Log the change with its start date. Past sales keep the value that applied on their own date.
+        if (!id) {
+          if (data.currentCost != null) await recordChange(pid, name, "cost", data.currentCost, "2000-01-01", "baseline", { buyCost: data.buyCost });
+          if (data.currentPrice != null) await recordChange(pid, name, "price", data.currentPrice, "2000-01-01", "baseline");
+        } else {
+          if (ch.dc && data.currentCost != null) await recordChange(pid, name, "cost", data.currentCost, eff, "manual", { buyCost: data.buyCost, previous: p.currentCost ?? null });
+          if (ch.dp && data.currentPrice != null) await recordChange(pid, name, "price", data.currentPrice, eff, "manual", { previous: p.currentPrice ?? null });
+          if (ch.dc || ch.dp) await syncCurrent(pid);
+        }
         if (newPhoto) {
           const ext = (newPhoto.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "");
           const up = await S.upload(`products/${pid}/hero-${Date.now()}.${ext}`, newPhoto);
@@ -345,6 +372,61 @@ function editProduct(id) {
       });
     };
   });
+}
+
+// ---------- price / cost history ----------
+// priceHistory: {productId, kind: "cost"|"price", value (per sell unit), effectiveFrom YYYY-MM-DD, source}.
+// A value applies from its date until the next entry. The earliest entry also covers anything before it.
+function historyFor(pid, kind) {
+  return get("priceHistory").filter((h) => h.productId === pid && (!kind || h.kind === kind))
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || String(a.at || "").localeCompare(String(b.at || "")));
+}
+export function valueAt(pid, kind, date) {
+  const hs = historyFor(pid, kind);
+  if (!hs.length) return null;
+  let v = hs[0].value;
+  for (const h of hs) { if (h.effectiveFrom <= date) v = h.value; else break; }
+  return v;
+}
+async function recordChange(pid, productName, kind, value, effectiveFrom, source, extra = {}) {
+  // one entry per product/kind/day: a second edit the same day replaces the first
+  const id = `${pid}-${kind}-${effectiveFrom}`;
+  await S.save("priceHistory", id, { productId: pid, productName, kind, value: +Number(value).toFixed(4), effectiveFrom, source, at: todayISO(), by: ME?.email || null, ...extra });
+}
+// Keep the product's current cost/price equal to what's in effect today (after back-dated edits or deletions).
+async function syncCurrent(pid) {
+  await new Promise((r) => setTimeout(r, 50));
+  const today = todayISO().slice(0, 10), p = get("products").find((x) => x.id === pid);
+  const c = valueAt(pid, "cost", today), pr = valueAt(pid, "price", today);
+  const upd = {};
+  if (c != null && c !== p?.currentCost) { upd.currentCost = c; upd.buyCost = +(c * (p?.conversionFactor || 1)).toFixed(4); }
+  if (pr != null && pr !== p?.currentPrice) upd.currentPrice = pr;
+  if (Object.keys(upd).length) await S.save("products", pid, upd);
+}
+function renderHistory(pid, el) {
+  const p = get("products").find((x) => x.id === pid);
+  const draw = () => {
+    const hs = historyFor(pid).slice().reverse();
+    el.innerHTML = `<p class="fine">Each sale's COGS uses the cost that applied on its date. Add a past change if a cost was different before.</p>
+      <table class="hist-t"><tr><th>From</th><th>What</th><th class="n">Value</th><th>Source</th><th></th></tr>
+      ${hs.map((h) => `<tr><td>${h.effectiveFrom === "2000-01-01" ? "start" : esc(h.effectiveFrom)}</td><td>${h.kind}</td><td class="n">${money(h.value)}/${esc(p?.sellUnit || "")}</td><td>${esc(h.source)}</td>
+        <td>${h.source === "baseline" ? "" : `<button type="button" class="linkbtn" data-hdel="${esc(h.id)}">remove</button>`}</td></tr>`).join("") || `<tr><td colspan="5" class="fine">No history yet.</td></tr>`}</table>
+      <div class="toolbar" style="margin-top:8px"><select id="hKind"><option value="cost">Cost</option><option value="price">Price</option></select>
+        <input type="number" id="hVal" step="0.01" min="0" inputmode="decimal" placeholder="$ per ${esc(p?.sellUnit || "unit")}" style="width:120px">
+        <input type="date" id="hDate" max="${todayISO().slice(0, 10)}" style="width:auto">
+        <button type="button" class="btn small ghost" id="hAdd">Add change</button></div>`;
+    $$("[data-hdel]", el).forEach((b) => (b.onclick = async () => {
+      if (!(await ask("Remove this change? Sales in its date range go back to the previous value."))) return;
+      await S.remove("priceHistory", b.dataset.hdel); await syncCurrent(pid); setTimeout(draw, 300);
+    }));
+    $("#hAdd", el).onclick = () => guarded($("#hAdd", el), async () => {
+      const v = $("#hVal", el).value, d = $("#hDate", el).value;
+      if (v === "" || !d) return toast("Enter a value and the date it started");
+      await recordChange(pid, p?.name || "", $("#hKind", el).value, Number(v), d, "manual (back-dated)");
+      await syncCurrent(pid); setTimeout(draw, 300); toast("Change added. The dashboard has been updated.");
+    });
+  };
+  draw();
 }
 
 // Alias keys are normalised so "Black Truffle - Winter" and "black truffle winter" are the same alias.

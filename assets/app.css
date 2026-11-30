@@ -152,3 +152,20 @@ table.map td, table.map th { padding: 6px 8px; border-bottom: 1px solid var(--li
 .sms { max-width: 360px; background: #f2f2f2; border-radius: 16px; padding: 16px; }
 .bubble { background: #e5e5ea; border-radius: 18px; padding: 10px 14px; font-size: 15px; line-height: 1.4; word-break: break-word; }
 @media (max-width: 600px) { .tabs button { padding: 12px 9px 10px; font-size: 14px; } }
+
+/* purchases */
+.scan-btns { display: flex; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
+.scan-btns .btn { cursor: pointer; }
+.btn.disabled { opacity: .4; pointer-events: none; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--gold); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.pr-lines { display: grid; gap: 10px; margin: 10px 0; }
+.pr-line { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 6px; }
+.pr-read { font-size: 13px; color: var(--ink-soft); }
+.pr-nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.pr-nums label { font-size: 11px; color: var(--muted); display: grid; gap: 2px; }
+.pr-nums input, .pr-nums select { padding: 6px 8px; font-size: 15px; }
+@media (max-width: 480px) { .pr-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+.hist-t { width: 100%; border-collapse: collapse; font-size: 14px; } .hist-t td, .hist-t th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; } .hist-t .n { text-align: right; }
