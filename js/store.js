@@ -1,7 +1,7 @@
 // Data layer. One interface, two backends:
 //  - Firebase (real): Firestore + Storage + Google sign-in
 //  - Demo (?demo=1 or no config yet): in-memory + localStorage, for previewing the UI offline
-import { firebaseConfig, BUSINESS_ID, FIREBASE_VERSION, isConfigured } from "./firebase-config.js";
+import { firebaseConfig, BUSINESS_ID, FIREBASE_VERSION, DATABASE_ID, STORAGE_ENABLED, isConfigured } from "./firebase-config.js";
 
 export const BID = BUSINESS_ID;
 export const COLLS = ["products", "productAliases", "suppliers", "clients", "optInRequests"];
@@ -25,8 +25,8 @@ async function firebaseBackend() {
   ]);
   const app = initializeApp(firebaseConfig);
   const auth = A.getAuth(app);
-  const db = F.getFirestore(app);
-  const storage = S.getStorage(app);
+  const db = F.getFirestore(app, DATABASE_ID);
+  const storage = STORAGE_ENABLED ? S.getStorage(app) : null;
   let me = null;
   const unsubs = [];
 
@@ -85,6 +85,7 @@ async function firebaseBackend() {
       F.addDoc(F.collection(db, "auditLog"), { businessId: BID, coll, docId: id, action: "delete", by: me?.email || null, at: F.serverTimestamp() }).catch(() => {});
     },
     async upload(path, file) {
+      if (!storage) throw new Error("Photo uploads are turned on after the move to the Fungus Ranch Firebase project. The product was saved without the photo.");
       const r = S.ref(storage, `${BID}/${path}`);
       await S.uploadBytes(r, file, { contentType: file.type, cacheControl: "public,max-age=31536000" });
       return { url: await S.getDownloadURL(r), path: r.fullPath };

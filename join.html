@@ -72,7 +72,7 @@
 </footer>
 
 <script type="module">
-import { firebaseConfig, BUSINESS_ID, FIREBASE_VERSION, isConfigured } from "./js/firebase-config.js";
+import { firebaseConfig, BUSINESS_ID, FIREBASE_VERSION, DATABASE_ID, isConfigured } from "./js/firebase-config.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("join");
@@ -132,7 +132,7 @@ form.addEventListener("submit", async (e) => {
     const v = FIREBASE_VERSION;
     const { initializeApp } = await import(`https://www.gstatic.com/firebasejs/${v}/firebase-app.js`);
     const { getFirestore, collection, addDoc, serverTimestamp } = await import(`https://www.gstatic.com/firebasejs/${v}/firebase-firestore.js`);
-    const db = getFirestore(initializeApp(firebaseConfig));
+    const db = getFirestore(initializeApp(firebaseConfig), DATABASE_ID);
     await addDoc(collection(db, "optInRequests"), {
       businessId: BUSINESS_ID,
       name, business,
