@@ -125,7 +125,7 @@ async function recordSale(inv, msg, maps) {
   const old = await db.collection("saleLines").where("saleId", "==", saleId).get();
   old.docs.forEach((d) => batch.delete(d.ref)); // a re-sent / edited invoice replaces its lines
   batch.set(db.collection("sales").doc(saleId), {
-    businessId: BID, source: "email", invoiceNumber: num, date: inv.date || msg.date?.slice(0, 10) || null,
+    businessId: BID, source: msg.via === "app" ? "scan" : "email", invoiceNumber: num, date: inv.date || msg.date?.slice(0, 10) || null,
     customerName: inv.buyer, clientId, total: inv.total ?? null, status: existing?.docs[0]?.get("status") || "open",
     gmailThreadId: msg.threadId || null, importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
@@ -152,7 +152,7 @@ async function recordPurchase(inv, msg, supplier, maps) {
   old.docs.forEach((d) => batch.delete(d.ref));
   batch.set(db.collection("purchases").doc(pid), {
     businessId: BID, supplierId: supplier.id, supplierName: supplier.name, invoiceNumber: num, date: inv.date || null,
-    total: inv.total ?? null, source: "inbox", status: "needs review", gmailThreadId: msg.threadId || null,
+    total: inv.total ?? null, source: msg.via === "app" ? "scan" : "inbox", status: "needs review", gmailThreadId: msg.threadId || null,
     importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
   let unmatched = 0;
@@ -178,7 +178,7 @@ functions.http("frIngestInvoice", async (req, res) => {
   if (!staffEmail && !viaSecret) return res.status(403).send("forbidden");
   const msg = req.body || {};
   if (staffEmail) { // scanned in the app: treat like a staff forward
-    msg.from = staffEmail; msg.subject = msg.subject || "Scanned in HQ app";
+    msg.from = staffEmail; msg.subject = msg.subject || "Scanned in HQ app"; msg.via = "app";
     msg.messageId = msg.messageId || `app-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     msg.date = msg.date || new Date().toISOString();
   }
