@@ -38,6 +38,7 @@ try {
       <div class="item"><div><div class="nm">${i.featured ? "★ " : ""}${esc(i.name)}</div>${i.note ? `<div class="fine">${esc(i.note)}</div>` : ""}</div>
       <div class="pr">${money(i.price)}<span>/${esc(i.unit)}</span></div>
       <input class="qty" type="number" min="0" step="0.5" inputmode="decimal" placeholder="Qty" aria-label="Quantity of ${esc(i.name)} in ${esc(i.unit)}" data-name="${esc(i.name)}" data-unit="${esc(i.unit)}"></div>`).join("")}</div>` : ""; }).join("")}
+    ${pl.standingNote ? `<div class="standing">${esc(pl.standingNote)}</div>` : ""}
     <p class="fine" style="margin-top:20px">Enter quantities and tap <b>Text my order</b>, or just text or call (239) 810-1839. Orders are confirmed by Allen; nothing is charged here.</p>`;
   const bar = document.getElementById("orderBar");
   const update = () => {

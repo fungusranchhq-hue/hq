@@ -12,3 +12,4 @@
 details.order { border-bottom: 1px solid var(--line); padding: 8px 0; }
 details.order summary { display: flex; justify-content: space-between; cursor: pointer; font-weight: 600; }
 .ol { display: flex; justify-content: space-between; gap: 10px; font-size: 15px; color: var(--ink-soft); padding: 3px 0 3px 12px; }
+.standing { background: #111; color: #fff; border-left: 5px solid var(--gold); padding: 14px 16px; border-radius: 8px; font-weight: 600; margin: 22px 0 0; }

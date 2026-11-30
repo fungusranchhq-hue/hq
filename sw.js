@@ -2,7 +2,7 @@
 // App files: network first (so updates show up), falling back to the saved copy.
 // Firebase SDK + fonts: saved once and reused (their URLs are versioned).
 // Data itself is cached by Firestore's own offline storage, not here.
-const VERSION = "frhq-2026-11-30-15";
+const VERSION = "frhq-2026-11-30-16";
 const SHELL = ["./", "index.html", "assets/site.css", "assets/app.css", "assets/logo-light.png", "assets/logo.png",
   "assets/icon.png", "assets/icon-192.png", "js/app.js", "js/store.js", "js/csv.js", "js/firebase-config.js", "js/views2.js", "js/views3.js", "manifest.webmanifest"];
 const SDK = ["firebase-app", "firebase-auth", "firebase-firestore", "firebase-storage"].map((m) => `https://www.gstatic.com/firebasejs/11.0.2/${m}.js`);
@@ -39,7 +39,8 @@ self.addEventListener("fetch", (e) => {
   e.respondWith((async () => {
     const c = await caches.open(VERSION);
     try {
-      const res = await Promise.race([fetch(req), new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 3500))]);
+      // cache: "no-cache" makes the browser check GitHub for a newer file instead of reusing its own 10-minute copy
+      const res = await Promise.race([fetch(req, { cache: "no-cache" }), new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 8000))]);
       if (res.ok) c.put(req, res.clone());
       return res;
     } catch {

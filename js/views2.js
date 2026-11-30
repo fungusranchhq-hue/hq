@@ -345,6 +345,8 @@ export function renderPickList(view) {
   const groups = CATEGORIES.map((c) => ({ ...c, ps: products.filter((p) => (p.category || "other") === c.id).sort((a, b) => (inList.has(b.id) - inList.has(a.id)) || a.name.localeCompare(b.name)) })).filter((g) => g.ps.length);
   body.innerHTML = `
     <div class="field"><label>Intro <span class="hint">(top of the email and web page)</span></label><textarea id="plIntro" rows="3">${esc(pl.intro || "")}</textarea></div>
+    <div class="field"><label>Always included <span class="hint">(goes on every pick list: email, text and web page)</span></label>
+      <textarea id="plStanding" rows="2">${esc(standingNote(pl, biz))}</textarea></div>
     <div class="count" style="margin-bottom:6px">${items.length} items on the list · tick to add, ★ = featured</div>
     ${groups.map((g) => `<div class="section-title">${g.label}</div><div class="pl-list">${g.ps.map((p) => {
       const it = inList.get(p.id); const price = it ? it.price : p.currentPrice; const m = p.currentCost != null && price ? (price - p.currentCost) / price : null;
@@ -372,6 +374,7 @@ export function renderPickList(view) {
   };
   const save = (now = false) => { clearTimeout(timer); timer = setTimeout(() => X.S().save("pickLists", pl.id, { items: collect(), intro: X.$("#plIntro", body).value }), now ? 0 : 700); };
   X.$("#plIntro", body).oninput = () => save();
+  let st; X.$("#plStanding", body).oninput = (e) => { clearTimeout(st); st = setTimeout(() => X.S().save("businesses", "fungus-ranch", { standingNote: e.target.value.trim() }), 700); };
   X.$$(".pl-row", body).forEach((r) => {
     X.$(".pl-on", r).onchange = () => save(true);
     X.$(".pl-p", r).oninput = () => save();
@@ -387,12 +390,14 @@ async function publish(pl, quiet = false) {
   await X.S().save("publicPickLists", pl.id, {
     week: pl.id, cutoff: pl.cutoff, deliveryDate: pl.deliveryDate, intro: pl.intro || "",
     items: (pl.items || []).map(({ productId, name, category, unit, price, note, featured, photo }) => ({ productId, name, category, unit, price, note, featured, photo })),
-    publishedAt: new Date().toISOString(), orderPhone: ORDER_PHONE, mailingAddress: biz.mailingAddress || "",
+    publishedAt: new Date().toISOString(), orderPhone: ORDER_PHONE, mailingAddress: biz.mailingAddress || "", standingNote: standingNote(pl, biz),
   });
   if (pl.status === "draft") await X.S().save("pickLists", pl.id, { status: "published" });
   if (!quiet) X.toast("Web page published");
 }
 
+export const DEFAULT_STANDING = "Our local organic mushrooms are always available, starting at $12/lb, through your distributor of choice.";
+const standingNote = (pl, biz) => (pl.standingNote ?? biz?.standingNote ?? DEFAULT_STANDING).trim();
 const SECTIONS = [["truffles", "Truffles"], ["mushrooms", "Mushrooms"], ["specialty", "Specialty"], ["other", "Also available"]];
 // The whole list goes in the text so a chef can order straight from it; the link is optional.
 // Plain characters only (no star / accents) so carriers don't switch to the shorter Unicode format.
@@ -408,6 +413,8 @@ export function autoText(pl) {
     lines.push("", label.toUpperCase());
     rows.forEach((i) => lines.push(`${i.featured ? "*" : ""}${plain(i.name)} ${smsPrice(i.price)}/${i.unit}${i.note ? ` (${plain(i.note)})` : ""}`));
   }
+  const sn = standingNote(pl, X.get("businesses")[0]);
+  if (sn) lines.push("", plain(sn));
   lines.push("", `Reply with your order, e.g. "5 lb chanterelle". Photos + full list: ${PUBLIC_BASE}picklist.html?w=${pl.id}`, "Reply STOP to opt out.");
   return lines.join("\n");
 }
@@ -444,6 +451,7 @@ export function emailHtml(pl, biz = {}) {
     ${pl.intro ? `<tr><td style="padding:14px 24px 0;font:400 16px/1.5 Arial,sans-serif;color:#333">${e(pl.intro).replace(/\n/g, "<br>")}</td></tr>` : ""}
     ${feat ? `<tr><td style="padding:16px 24px 0"><img src="${e(feat.photo)}" width="552" alt="${e(feat.name)}" style="display:block;width:100%;height:auto;border-radius:8px"></td></tr>` : ""}
     ${sec}
+    ${standingNote(pl, biz) ? `<tr><td style="padding:22px 24px 0"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="background:#111;color:#fff;border-left:5px solid #c8102e;padding:14px 16px;font:600 15px/1.45 Arial,sans-serif">${e(standingNote(pl, biz))}</td></tr></table></td></tr>` : ""}
     <tr><td align="center" style="padding:26px 24px"><a href="${url}" style="display:inline-block;background:#c8102e;color:#fff;font:700 16px Arial,sans-serif;text-decoration:none;padding:14px 28px;border-radius:999px">See the list &amp; order</a>
       <div style="font:400 14px Arial,sans-serif;color:#333;margin-top:12px">Or just text your order to (239) 810-1839</div></td></tr>
     <tr><td style="padding:18px 24px;background:#111;font:400 12px/1.6 Arial,sans-serif;color:#bbb;text-align:center">
