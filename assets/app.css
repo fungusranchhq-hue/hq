@@ -169,3 +169,8 @@ table.map td, table.map th { padding: 6px 8px; border-bottom: 1px solid var(--li
 
 details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-weight: 600; font-size: 15px; }
 .hist-t { width: 100%; border-collapse: collapse; font-size: 14px; } .hist-t td, .hist-t th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; } .hist-t .n { text-align: right; }
+
+.contacts { display: grid; gap: 10px; margin-bottom: 8px; }
+.contact { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px; background: var(--card); }
+.contact .field { margin-bottom: 10px; }
+.danger-link { color: var(--bad) !important; font-size: 13px; }

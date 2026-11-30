@@ -309,8 +309,11 @@ export function renderPickList(view) {
       <iframe id="emailFrame" class="email-frame" title="Email preview"></iframe>
       <div class="section-title">Who would get it</div><div id="recips" class="fine"></div>`;
     X.$("#emailFrame", body).srcdoc = emailHtml(pl, biz);
-    const opted = get("clients").filter((c) => c.active !== false && ["email", "both"].includes(c.channel) && c.optIn?.email?.status === "opted-in" && c.email);
-    X.$("#recips", body).innerHTML = opted.length ? `${opted.length} opted-in: ${opted.map((c) => esc(c.email)).join(", ")} <button class="linkbtn" id="copyBcc">copy BCC list</button>` : "Nobody has opted in to email yet. Clients need to sign up on the join page or be added with Quick add and consent.";
+    // every opted-in email address at every active client (main + other contacts), once each
+    const opted = [...new Map(get("clients").filter((c) => c.active !== false).flatMap((c) => X.recipients(c)
+      .filter((r) => ["email", "both"].includes(r.channel) && r.email && r.optIn?.email?.status === "opted-in")
+      .map((r) => [r.email.toLowerCase(), { email: r.email, who: `${r.name || ""}${r.name ? ", " : ""}${c.businessName || ""}` }]))).values()];
+    X.$("#recips", body).innerHTML = opted.length ? `${opted.length} opted-in: ${opted.map((r) => `<span title="${esc(r.who)}">${esc(r.email)}</span>`).join(", ")} <button class="linkbtn" id="copyBcc">copy BCC list</button>` : "Nobody has opted in to email yet. Clients need to sign up on the join page or be added with Quick add and consent.";
     const cb = X.$("#copyBcc", body); if (cb) cb.onclick = () => navigator.clipboard.writeText(opted.map((c) => c.email).join(", ")).then(() => X.toast("BCC list copied"));
     X.$("#copyEmail", body).onclick = async () => {
       const html = emailHtml(pl, biz);

@@ -100,7 +100,7 @@ async function guarded(btn, fn) {
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
-    const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent };
+    const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent, recipients };
     initViews2(ctx); initViews3(ctx);
     ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory"].forEach((c) => S.watch(c));
     S.watch("inbox", [["status", "in", ["review", "error"]]]);
@@ -452,12 +452,21 @@ const SMS_CONSENT_TEXT = "Client agreed in person to receive recurring automated
 const EMAIL_CONSENT_TEXT = "Client agreed in person to receive the Fungus Ranch weekly pick list by email (unsubscribe link in every email).";
 
 function optStatus(c, ch) { return c.optIn?.[ch]?.status || "none"; }
+// Main contact (top-level fields) + additional contacts, each with its own channel and consent.
+export function recipients(c) {
+  const main = { id: "main", name: c.contactName || "", role: "main contact", email: c.email || null, mobile: c.mobile || null, channel: c.channel, optIn: c.optIn || {} };
+  return [main, ...(c.contacts || [])];
+}
+const canGet = (r, ch) => (ch === "email" ? ["email", "both"].includes(r.channel) && r.email && r.optIn?.email?.status === "opted-in"
+                                           : ["text", "both"].includes(r.channel) && r.mobile && r.optIn?.sms?.status === "opted-in");
 function clientPills(c) {
   const out = [];
   const e = optStatus(c, "email"), s = optStatus(c, "sms");
   if (c.channel === "email" || c.channel === "both") out.push(`<span class="pill ${e === "opted-in" ? "ok" : e === "opted-out" ? "bad" : "warn"}">email ${e === "opted-in" ? "✓" : e === "opted-out" ? "unsubscribed" : "no consent"}</span>`);
   if (c.channel === "text" || c.channel === "both") out.push(`<span class="pill ${s === "opted-in" ? "ok" : s === "opted-out" ? "bad" : "warn"}">text ${s === "opted-in" ? "✓" : s === "opted-out" ? "STOPPED" : "no consent"}</span>`);
   if (!c.channel || c.channel === "none") out.push(`<span class="pill">no channel</span>`);
+  if (c.contacts?.length) { const ok = c.contacts.filter((r) => canGet(r, "email") || canGet(r, "sms")).length;
+    out.push(`<span class="pill ${ok ? "ok" : ""}">+${c.contacts.length} contact${c.contacts.length > 1 ? "s" : ""}${ok ? ` (${ok} opted in)` : ""}</span>`); }
   if (c.standingOrder) out.push(`<span class="pill">standing order</span>`);
   return out.join("");
 }
@@ -466,8 +475,8 @@ function renderClients(view) {
   const q = norm(UI.q.clients);
   const f = UI.filter.clients || "all";
   let rows = get("clients").slice();
-  if (q) rows = rows.filter((c) => norm(`${c.businessName} ${c.contactName} ${c.email} ${c.mobile}`).includes(q));
-  const reachable = (c) => (["email", "both"].includes(c.channel) && optStatus(c, "email") === "opted-in") || (["text", "both"].includes(c.channel) && optStatus(c, "sms") === "opted-in");
+  if (q) rows = rows.filter((c) => norm(`${c.businessName} ${recipients(c).map((r) => `${r.name} ${r.email} ${r.mobile}`).join(" ")}`).includes(q));
+  const reachable = (c) => recipients(c).some((r) => canGet(r, "email") || canGet(r, "sms"));
   if (f === "reachable") rows = rows.filter(reachable);
   if (f === "unreachable") rows = rows.filter((c) => !reachable(c) && c.active !== false);
   if (f === "standing") rows = rows.filter((c) => c.standingOrder);
@@ -516,6 +525,21 @@ async function acceptOptIn(reqId) {
   const r = get("optInRequests").find((x) => x.id === reqId); if (!r) return;
   const match = findClientMatch({ email: r.email, mobile: r.mobile, businessName: r.business });
   const at = r.createdAt?.toDate ? r.createdAt.toDate().toISOString() : todayISO();
+  // Someone new at a client we already have → add them as another contact instead of replacing the main one.
+  const samePerson = match && ((r.email && match.email === r.email) || (r.mobile && match.mobile === r.mobile) || (!match.email && !match.mobile));
+  if (match && !samePerson) {
+    if (!await ask(`${r.name} at ${match.businessName || match.contactName} isn't their main contact. Add ${r.name} as another contact?`)) return;
+    const at = r.createdAt?.toDate ? r.createdAt.toDate().toISOString() : todayISO();
+    const others = (match.contacts || []).slice();
+    let k = others.find((x) => (r.email && x.email === r.email) || (r.mobile && x.mobile === r.mobile));
+    if (!k) { k = { id: randomToken(10), name: r.name, role: "", email: r.email || null, mobile: r.mobile || null, channel: r.channel, optIn: {}, welcome: {} }; others.push(k); }
+    k.email = r.email || k.email; k.mobile = r.mobile || k.mobile; k.channel = mergeChannel(k.channel, r.channel);
+    if (r.emailConsent) { k.optIn.email = { status: "opted-in", at, method: "web-form", by: null, text: "Web sign-up form email checkbox", requestId: reqId }; k.welcome.email = "pending"; }
+    if (r.smsConsent) { k.optIn.sms = { status: "opted-in", at, method: "web-form", by: null, text: r.smsConsentText, requestId: reqId }; k.welcome.sms = "pending"; }
+    await S.save("clients", match.id, { contacts: others });
+    await S.save("optInRequests", reqId, { status: "added", clientId: match.id, contactId: k.id, handledAt: todayISO(), handledBy: ME.email });
+    return toast(`${r.name} added as a contact`);
+  }
   const optIn = { ...(match?.optIn || {}) };
   if (r.emailConsent) optIn.email = { status: "opted-in", at, method: "web-form", by: null, text: "Web sign-up form (join.html) email checkbox", requestId: reqId };
   if (r.smsConsent) optIn.sms = { status: "opted-in", at, method: "web-form", by: null, text: r.smsConsentText, requestId: reqId };
@@ -529,7 +553,7 @@ async function acceptOptIn(reqId) {
     welcome: { ...(match?.welcome || {}), ...(r.emailConsent ? { email: "pending" } : {}), ...(r.smsConsent ? { sms: "pending" } : {}) },
   };
   if (!match) { data.orderGuideToken = randomToken(); data.standingOrder = false; data.source = "web-form"; }
-  if (match && !await ask(`This looks like an existing client: ${match.businessName || match.contactName}. Update them with this sign-up?`)) return;
+  if (match && !await ask(`This looks like ${match.businessName || match.contactName}'s main contact. Update them with this sign-up?`)) return;
   const cid = await S.save("clients", match?.id || null, data);
   await S.save("optInRequests", reqId, { status: "added", clientId: cid, handledAt: todayISO(), handledBy: ME.email });
   toast(match ? "Client updated with opt-in" : "Client added");
@@ -564,7 +588,11 @@ function editClient(id) {
       ${id ? `<div class="field"><b>Email</b> ${consentLine("email", e)}</div><div class="field"><b>Text</b> ${consentLine("sms", s)}</div>` : ""}
       <div class="check" id="consentRow"><input type="checkbox" id="cConsent"><label for="cConsent" id="consentLabel"></label></div>
 
-      <div class="field"><label>Notes</label><textarea name="notes" rows="2">${esc(c.notes || "")}</textarea></div>
+      <div class="section-title">Other contacts <span class="fine">(sous chef, owner, buyer: each gets the pick list their own way)</span></div>
+      <div id="contactsBox" class="contacts"></div>
+      <button type="button" class="btn small ghost" id="addContact">+ Add contact</button>
+
+      <div class="field" style="margin-top:16px"><label>Notes</label><textarea name="notes" rows="2">${esc(c.notes || "")}</textarea></div>
       ${id ? `<div class="fine">${c.quickbooksName ? `QuickBooks: ${esc(c.quickbooksName)} · ` : ""}</div>
       <div class="check"><input type="checkbox" id="cActive" name="active" ${c.active !== false ? "checked" : ""}><label for="cActive">Active client</label></div>` : ""}
       ${id ? clientHistoryHtml(id) : ""}
@@ -591,6 +619,53 @@ function editClient(id) {
       if (blocked) $("#consentLabel", body).textContent += " (They previously opted out. Only tick this if they've asked to rejoin.)";
     };
     $$('input[name="channel"]', f).forEach((r) => (r.onchange = updConsent)); updConsent();
+
+    // ---- additional contacts (edited in place, saved with the client)
+    const contacts = JSON.parse(JSON.stringify(c.contacts || []));
+    const needFor = (k) => { const n = []; if (["email", "both"].includes(k.channel) && k.optIn?.email?.status !== "opted-in") n.push("email"); if (["text", "both"].includes(k.channel) && k.optIn?.sms?.status !== "opted-in") n.push("sms"); return n; };
+    const stat = (k, ch) => { const o = k.optIn?.[ch]; return !o ? "" : o.status === "opted-in" ? `<span class="pill ok">${ch === "sms" ? "text" : "email"} ✓</span>` : o.status === "opted-out" ? `<span class="pill bad">${ch === "sms" ? "text STOPPED" : "unsubscribed"}</span>` : ""; };
+    const drawContacts = () => {
+      const box = $("#contactsBox", body);
+      box.innerHTML = contacts.map((k, i) => `<div class="contact" data-i="${i}">
+        <div class="grid2">
+          <div class="field"><label>Name</label><input data-k="name" type="text" value="${esc(k.name || "")}"></div>
+          <div class="field"><label>Role</label><input data-k="role" type="text" placeholder="Sous chef, owner, buyer…" value="${esc(k.role || "")}"></div>
+          <div class="field"><label>Mobile</label><input data-k="mobile" type="tel" inputmode="tel" value="${esc(k.mobile ? fmtPhone(k.mobile) : "")}"></div>
+          <div class="field"><label>Email</label><input data-k="email" type="email" inputmode="email" value="${esc(k.email || "")}"></div>
+        </div>
+        <div class="field"><label>Pick list by</label><div class="seg">${["text", "email", "both"].map((v) => `<label><input type="radio" name="ch${i}" value="${v}" ${k.channel === v ? "checked" : ""}><span>${v[0].toUpperCase() + v.slice(1)}</span></label>`).join("")}</div>
+          ${stat(k, "email")} ${stat(k, "sms")}
+          ${k.optIn?.email?.status === "opted-in" ? `<button type="button" class="linkbtn" data-out="email">record email opt-out</button>` : ""} ${k.optIn?.sms?.status === "opted-in" ? `<button type="button" class="linkbtn" data-out="sms">record text opt-out</button>` : ""}</div>
+        ${needFor(k).length ? `<div class="check"><input type="checkbox" id="kc${i}" data-consent ${k._consent ? "checked" : ""}><label for="kc${i}">${needFor(k).includes("sms") ? SMS_CONSENT_TEXT : EMAIL_CONSENT_TEXT}${needFor(k).length === 2 ? " Also agreed to receive it by email." : ""}</label></div>` : ""}
+        <button type="button" class="linkbtn danger-link" data-rm>Remove contact</button>
+      </div>`).join("") || `<p class="fine">None yet.</p>`;
+      $$(".contact", box).forEach((el) => {
+        const k = contacts[+el.dataset.i];
+        $$("[data-k]", el).forEach((inp) => (inp.oninput = () => { k[inp.dataset.k] = inp.value; }));
+        $$(`input[name="ch${el.dataset.i}"]`, el).forEach((r) => (r.onchange = () => { k.channel = r.value; drawContacts(); }));
+        const cb = $("[data-consent]", el); if (cb) cb.onchange = () => { k._consent = cb.checked; };
+        $$("[data-out]", el).forEach((b) => (b.onclick = () => { k.optIn = { ...k.optIn, [b.dataset.out]: { ...(k.optIn?.[b.dataset.out] || {}), status: "opted-out", at: todayISO(), method: "manual", by: ME.email } }; drawContacts(); toast("Opt-out will be saved when you tap Save"); }));
+        $("[data-rm]", el).onclick = async () => { if (await ask(`Remove ${k.name || "this contact"}? Their consent record goes with them.`)) { contacts.splice(+el.dataset.i, 1); drawContacts(); } };
+      });
+    };
+    $("#addContact", body).onclick = () => { contacts.push({ id: randomToken(10), name: "", role: "", mobile: null, email: null, channel: "text", optIn: {} }); drawContacts(); $$(".contact", body).at(-1)?.querySelector("input")?.focus(); };
+    drawContacts();
+    const finishContacts = () => {
+      const out = [];
+      for (const k of contacts) {
+        const name = (k.name || "").trim(), email = (k.email || "").trim().toLowerCase(), mobileRaw = (k.mobile || "").trim();
+        if (!name && !email && !mobileRaw) continue; // empty card
+        const mobile = mobileRaw ? toE164(mobileRaw) : null;
+        if (mobileRaw && !mobile) throw new Error(`${name || "Contact"}: mobile must be a 10-digit US number`);
+        if (email && !validEmail(email)) throw new Error(`${name || "Contact"}: that email doesn't look right`);
+        if (["text", "both"].includes(k.channel) && !mobile) throw new Error(`${name || "Contact"}: text needs a mobile number`);
+        if (["email", "both"].includes(k.channel) && !email) throw new Error(`${name || "Contact"}: email needs an email address`);
+        const optIn = { ...(k.optIn || {}) }, welcome = { ...(k.welcome || {}) };
+        if (k._consent) for (const n of needFor({ ...k, optIn })) { optIn[n] = { status: "opted-in", at: todayISO(), method: "in-person", by: ME.email, text: n === "sms" ? SMS_CONSENT_TEXT : EMAIL_CONSENT_TEXT }; welcome[n] = "pending"; }
+        out.push({ id: k.id || randomToken(10), name, role: (k.role || "").trim(), email: email || null, mobile, channel: k.channel || "text", optIn, welcome });
+      }
+      return out;
+    };
     $$("[data-optout]", body).forEach((b) => (b.onclick = async () => {
       const ch = b.dataset.optout;
       if (!await ask(`Record that ${c.businessName || c.contactName} opted out of ${ch === "sms" ? "texts" : "email"}?`)) return;
@@ -626,7 +701,8 @@ function editClient(id) {
         const match = !id && findClientMatch({ email, mobile, businessName });
         if (match && !await ask(`${match.businessName || match.contactName} already has this ${match.email === email ? "email" : match.mobile === mobile ? "number" : "name"}. Add a separate client anyway?`)) return;
 
-        const data = { businessName, contactName, email: email || null, mobile, channel, standingOrder: f.standingOrder.checked, notes: f.notes.value.trim() };
+        let extra; try { extra = finishContacts(); } catch (err) { return toast(err.message, 5000); }
+        const data = { businessName, contactName, email: email || null, mobile, channel, standingOrder: f.standingOrder.checked, notes: f.notes.value.trim(), contacts: extra };
         if (id) data.active = f.active.checked;
         if (consent) {
           const at = todayISO(); const optIn = { ...(c.optIn || {}) }; const welcome = { ...(c.welcome || {}) };
