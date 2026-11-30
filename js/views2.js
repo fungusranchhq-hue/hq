@@ -32,7 +32,7 @@ function periodRange(p) {
 }
 
 // Every non-void sale line with live COGS from the product's current cost.
-function enrichedLines() {
+export function enrichedLines() {
   const products = new Map(X.get("products").map((p) => [p.id, p]));
   return X.get("saleLines").filter((l) => !l.void).map((l) => {
     const p = l.productId ? products.get(l.productId) : null;
@@ -43,7 +43,7 @@ function enrichedLines() {
   });
 }
 
-function summarize(lines) {
+export function summarize(lines) {
   const prod = lines.filter((l) => l.kind === "product");
   const revenue = prod.reduce((s, l) => s + (l.lineTotal || 0), 0);
   const costed = prod.filter((l) => l.cogs != null);

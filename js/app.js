@@ -3,6 +3,7 @@ import { connect, subscribe, get, randomToken, syncState } from "./store.js";
 import { parseCSV, findHeaderRow, guessColumn } from "./csv.js";
 import { initViews2, renderDashboard, renderPickList, clientHistoryHtml, publishGuide } from "./views2.js";
 import { initViews3, renderPurchases } from "./views3.js";
+import { initViews4, renderPayroll } from "./views4.js";
 
 // ---------- tiny helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -101,11 +102,11 @@ async function guarded(btn, fn) {
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
     const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent, recipients, welcomeCall };
-    initViews2(ctx); initViews3(ctx);
-    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory", "pickListSends"].forEach((c) => S.watch(c));
+    initViews2(ctx); initViews3(ctx); initViews4(ctx);
+    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory", "pickListSends", "ownerDraws"].forEach((c) => S.watch(c));
     S.watch("inbox", [["status", "in", ["review", "error"]]]);
     S.watch("optInRequests", [["status", "==", "new"]]);
-    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory", "pickListSends"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
+    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory", "pickListSends", "ownerDraws"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
     const apBadge = () => { const n = get("purchases").filter((p) => p.status !== "logged").length + get("inbox").length; const b = $("#apBadge"); b.hidden = !n; b.textContent = n; };
     subscribe("purchases", apBadge); subscribe("inbox", apBadge);
     const clientBadge = () => { const n = get("optInRequests").filter((r) => r.status === "new").length + get("clients").filter((c) => c.needsReview).length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; };
@@ -180,7 +181,7 @@ function render(scrollTop = false) {
   // keep focus + caret in the search box across live re-renders
   const active = document.activeElement; const focusId = active && view.contains(active) ? active.id : null;
   const caret = focusId && active.selectionStart;
-  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, dashboard: renderDashboard, picklist: renderPickList, purchases: renderPurchases, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
+  ({ products: renderProducts, clients: renderClients, suppliers: renderSuppliers, dashboard: renderDashboard, payroll: renderPayroll, picklist: renderPickList, purchases: renderPurchases, aliases: renderAliases, import: renderImport }[TAB] || renderProducts)(view);
   if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
   if (scrollTop) window.scrollTo(0, 0);
 }
