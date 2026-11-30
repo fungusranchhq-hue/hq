@@ -1,0 +1,185 @@
+// Fungus Ranch HQ: invoice intake.
+// A Google Apps Script in the fungusranchhq@gmail.com inbox POSTs each new email with PDF/image
+// attachments here. Claude reads the invoice; QuickBooks copies become sales (AR), supplier
+// invoices become purchases waiting for review (AP), anything else lands in the inbox review queue.
+//
+// Data lives in the named Firestore database "fungus-ranch" (temporary home in mycopop-hq).
+import functions from "@google-cloud/functions-framework";
+import Anthropic from "@anthropic-ai/sdk";
+import { initializeApp } from "firebase-admin/app";
+import { getFirestore, FieldValue } from "firebase-admin/firestore";
+
+const BID = "fungus-ranch";
+const db = getFirestore(initializeApp(), "fungus-ranch");
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_KEY });
+
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const emailOf = (from) => (String(from).match(/<([^>]+)>/)?.[1] || String(from)).trim().toLowerCase();
+
+// QuickBooks sends invoice copies from Intuit addresses; the subject usually reads "Invoice 1851 from Fungus Ranch LLC".
+const isQuickBooks = (from, subject) =>
+  /@(notification\.)?intuit\.com$|quickbooks/i.test(emailOf(from)) || /invoice\s*#?\s*\d+\s+from\s+fungus ranch/i.test(subject || "");
+
+const RECORD_TOOL = {
+  name: "record_invoice",
+  description: "Record the invoice found in the attached document. Call exactly once.",
+  strict: true,
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["isInvoice", "invoiceNumber", "date", "seller", "buyer", "total", "lines"],
+    properties: {
+      isInvoice: { type: "boolean", description: "false if the document is not an invoice or bill (e.g. a statement, receipt for something else, marketing)" },
+      invoiceNumber: { type: "string", description: "Invoice/bill number as printed, or empty string" },
+      date: { type: "string", description: "Invoice date as YYYY-MM-DD, or empty string" },
+      seller: { type: "string", description: "Business that issued the invoice" },
+      buyer: { type: "string", description: "Customer / bill-to business name" },
+      total: { type: ["number", "null"], description: "Invoice total in dollars" },
+      lines: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["itemName", "description", "quantity", "unit", "unitPrice", "amount"],
+          properties: {
+            itemName: { type: "string", description: "Product/service name exactly as printed (e.g. 'Fresh Mushrooms:Oyster Mushroom')" },
+            description: { type: "string" },
+            quantity: { type: ["number", "null"] },
+            unit: { type: "string", description: "Unit if printed (lb, oz, case, each), else empty string" },
+            unitPrice: { type: ["number", "null"] },
+            amount: { type: ["number", "null"] },
+          },
+        },
+      },
+    },
+  },
+};
+
+async function readInvoice(att, hint) {
+  if (att.text) return readContent([{ type: "text", text: `Invoice email text:\n${att.text}` }], hint);
+  const isPdf = /pdf/i.test(att.mimeType) || /\.pdf$/i.test(att.filename || "");
+  const source = isPdf
+    ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: att.data } }
+    : { type: "image", source: { type: "base64", media_type: att.mimeType || "image/jpeg", data: att.data } };
+  return readContent([source], hint);
+}
+
+async function readContent(blocks, hint) {
+  const res = await anthropic.beta.messages.create({
+    model: "claude-opus-5-5",
+    max_tokens: 16000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    output_config: { effort: "low" },
+    system: "You extract invoices for Fungus Ranch LLC, a Nashville-area wholesale distributor of truffles, mushrooms and specialty foods. Copy item names, quantities and prices exactly as printed; never invent lines. Use the record_invoice tool.",
+    tools: [RECORD_TOOL],
+    tool_choice: { type: "auto" },
+    messages: [{ role: "user", content: [...blocks, { type: "text", text: `Email context: ${hint}\nRead this invoice and call record_invoice once.` }] }],
+  });
+  if (res.stop_reason === "refusal") throw new Error("Claude declined to read this document");
+  const call = res.content.find((b) => b.type === "tool_use" && b.name === "record_invoice");
+  if (!call) throw new Error("No invoice data returned");
+  return call.input;
+}
+
+async function loadMaps() {
+  const [aliases, clients, suppliers] = await Promise.all(["productAliases", "clients", "suppliers"].map((c) => db.collection(c).where("businessId", "==", BID).get()));
+  const alias = new Map(aliases.docs.map((d) => [d.get("aliasKey"), d.get("productId")]));
+  const clientByName = new Map();
+  clients.docs.forEach((d) => { for (const n of [d.get("quickbooksName"), d.get("businessName")]) if (n) clientByName.set(norm(n), d.id); });
+  const supplierByEmail = new Map();
+  suppliers.docs.forEach((d) => (d.get("invoiceEmails") || []).forEach((e) => supplierByEmail.set(String(e).toLowerCase(), { id: d.id, name: d.get("name") })));
+  return { alias, clientByName, supplierByEmail };
+}
+const kindOf = (item) => { const n = item.toLowerCase(); return /cc fee|late fee/.test(n) ? "fee" : /shipping/.test(n) ? "shipping" : /mycopop/.test(n) ? "mycopop" : "product"; };
+
+async function recordSale(inv, msg, maps) {
+  const num = String(inv.invoiceNumber || "").trim();
+  const existing = num ? await db.collection("sales").where("businessId", "==", BID).where("invoiceNumber", "==", num).limit(1).get() : null;
+  const saleId = existing?.docs[0]?.id || (num ? `inv-${num}` : `msg-${msg.messageId}`);
+  const clientId = maps.clientByName.get(norm(inv.buyer)) || null;
+  const batch = db.batch();
+  const old = await db.collection("saleLines").where("saleId", "==", saleId).get();
+  old.docs.forEach((d) => batch.delete(d.ref)); // a re-sent / edited invoice replaces its lines
+  batch.set(db.collection("sales").doc(saleId), {
+    businessId: BID, source: "email", invoiceNumber: num, date: inv.date || msg.date?.slice(0, 10) || null,
+    customerName: inv.buyer, clientId, total: inv.total ?? null, status: existing?.docs[0]?.get("status") || "open",
+    gmailThreadId: msg.threadId || null, importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  let unmatched = 0;
+  inv.lines.forEach((l, i) => {
+    const kind = kindOf(l.itemName);
+    const productId = kind === "product" ? maps.alias.get(norm(l.itemName)) || null : null;
+    if (kind === "product" && !productId) unmatched++;
+    batch.set(db.collection("saleLines").doc(`${saleId}-${i + 1}`), {
+      businessId: BID, saleId, date: inv.date || null, clientId, customerName: inv.buyer, kind, itemName: l.itemName,
+      description: l.description || "", productId, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.amount ?? 0,
+      void: false, invoiceNumber: num, source: "email",
+    });
+  });
+  await batch.commit();
+  return { type: "sale", id: saleId, clientMatched: !!clientId, lines: inv.lines.length, unmatched };
+}
+
+async function recordPurchase(inv, msg, supplier, maps) {
+  const num = String(inv.invoiceNumber || "").trim();
+  const pid = `${supplier.id}-${num || msg.messageId}`.replace(/[^\w-]/g, "_");
+  const batch = db.batch();
+  const old = await db.collection("purchaseLines").where("purchaseId", "==", pid).get();
+  old.docs.forEach((d) => batch.delete(d.ref));
+  batch.set(db.collection("purchases").doc(pid), {
+    businessId: BID, supplierId: supplier.id, supplierName: supplier.name, invoiceNumber: num, date: inv.date || null,
+    total: inv.total ?? null, source: "inbox", status: "needs review", gmailThreadId: msg.threadId || null,
+    importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  let unmatched = 0;
+  inv.lines.forEach((l, i) => {
+    const productId = maps.alias.get(norm(l.itemName)) || null;
+    if (!productId) unmatched++;
+    batch.set(db.collection("purchaseLines").doc(`${pid}-${i + 1}`), {
+      businessId: BID, purchaseId: pid, supplierId: supplier.id, itemName: l.itemName, description: l.description || "",
+      productId, quantity: l.quantity, unit: l.unit || "", unitCost: l.unitPrice, lineTotal: l.amount ?? null,
+    });
+  });
+  await batch.commit();
+  return { type: "purchase", id: pid, lines: inv.lines.length, unmatched };
+}
+
+functions.http("frIngestInvoice", async (req, res) => {
+  if (req.method !== "POST") return res.status(405).send("POST only");
+  if (!process.env.INGEST_SECRET || req.get("x-hq-secret") !== process.env.INGEST_SECRET) return res.status(403).send("forbidden");
+  const msg = req.body || {};
+  if (!msg.messageId) return res.status(400).send("messageId required");
+  const logRef = db.collection("inbox").doc(String(msg.messageId).replace(/[^\w-]/g, "_"));
+  const prior = await logRef.get();
+  if (prior.exists && prior.get("status") === "done") return res.json({ ok: true, duplicate: true, results: prior.get("results") });
+
+  const fromEmail = emailOf(msg.from);
+  const maps = await loadMaps();
+  const supplier = maps.supplierByEmail.get(fromEmail) || null;
+  const route = isQuickBooks(msg.from, msg.subject) ? "sale" : supplier ? "purchase" : "review";
+  const base = { businessId: BID, from: msg.from || "", fromEmail, subject: msg.subject || "", date: msg.date || null,
+                 gmailThreadId: msg.threadId || null, route, receivedAt: FieldValue.serverTimestamp() };
+  if (route === "review") {
+    await logRef.set({ ...base, status: "review", note: "Sender is not QuickBooks or a known supplier. Add their address to a supplier to file it automatically.",
+                       attachments: (msg.attachments || []).map((a) => a.filename) }, { merge: true });
+    return res.json({ ok: true, route });
+  }
+  try {
+    const results = [];
+    const atts = (msg.attachments || []).length ? msg.attachments
+      : route === "sale" && msg.bodyText ? [{ filename: "(email text)", mimeType: "text/plain", text: msg.bodyText }] : [];
+    for (const att of atts) {
+      if (!att.text && !/pdf|image\//i.test(att.mimeType || "") && !/\.(pdf|jpe?g|png|heic)$/i.test(att.filename || "")) continue;
+      const inv = await readInvoice(att, `From ${msg.from}; subject "${msg.subject}"`);
+      if (!inv.isInvoice) { results.push({ type: "skipped", file: att.filename, reason: "not an invoice" }); continue; }
+      results.push(route === "sale" ? await recordSale(inv, msg, maps) : await recordPurchase(inv, msg, supplier, maps));
+    }
+    await logRef.set({ ...base, status: results.length ? "done" : "review", results, note: results.length ? "" : "No readable PDF or photo attached." }, { merge: true });
+    res.json({ ok: true, route, results });
+  } catch (e) {
+    console.error(e);
+    await logRef.set({ ...base, status: "error", error: String(e.message || e) }, { merge: true });
+    res.status(500).json({ ok: false, error: String(e.message || e) });
+  }
+});
