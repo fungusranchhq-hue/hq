@@ -152,8 +152,7 @@ function updateOffline() {
   const el = $("#offline"); if (!el) return;
   const st = syncState();
   if (!navigator.onLine) { el.textContent = "Offline: showing data saved on this phone. Changes will sync when you're back online."; el.hidden = false; }
-  else if (st.pending) { el.textContent = "Syncing changes…"; el.hidden = false; }
-  else el.hidden = true;
+  else el.hidden = true; // normal autosaves stay silent; only a real lack of signal shows the bar
 }
 addEventListener("online", updateOffline); addEventListener("offline", updateOffline);
 setInterval(updateOffline, 3000);
@@ -165,7 +164,14 @@ $("#tabs").addEventListener("click", (e) => {
 
 // Many collections stream in at once: coalesce re-renders, and don't redraw under an open sheet's inputs.
 let rq = false;
-function scheduleRender() { if (rq) return; rq = true; requestAnimationFrame(() => { rq = false; render(); }); }
+// Never redraw the page under someone who's typing: wait until they leave the field.
+const typingInView = () => { const a = document.activeElement; return a && $("#view")?.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== "checkbox" && a.type !== "radio" && !a.id?.startsWith("q-"); };
+let deferred = false;
+document.addEventListener("focusout", () => { if (deferred) setTimeout(() => { if (!typingInView()) { deferred = false; render(); } }, 0); });
+function scheduleRender() {
+  if (typingInView()) { deferred = true; return; }
+  if (rq) return; rq = true; requestAnimationFrame(() => { rq = false; if (typingInView()) { deferred = true; return; } render(); });
+}
 function render(scrollTop = false) {
   if (!ME || $("#view").hidden) return;
   $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === TAB));

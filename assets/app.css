@@ -174,3 +174,6 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .contact { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px; background: var(--card); }
 .contact .field { margin-bottom: 10px; }
 .danger-link { color: var(--bad) !important; font-size: 13px; }
+
+/* offline notice floats over the page instead of pushing it around */
+.offline { position: fixed !important; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); top: auto !important; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.15); }
