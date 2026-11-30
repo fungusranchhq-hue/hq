@@ -196,3 +196,7 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .recips { max-height: none; }
 .attn-list .row { border-left: 4px solid var(--gold); }
 .attn-list .r { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.attn-list .row { flex-wrap: wrap; }
+.attn-list .row .grow { flex: 1 1 100%; }
+.attn-list .row .t, .attn-list .row .s { white-space: normal; }
+.attn-list .r { width: 100%; justify-content: flex-start !important; text-align: left; }

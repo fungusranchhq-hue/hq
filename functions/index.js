@@ -100,6 +100,8 @@ async function readContent(blocks, hint) {
 async function loadMaps() {
   const [aliases, clients, suppliers, staff] = await Promise.all(["productAliases", "clients", "suppliers", "staff"].map((c) => db.collection(c).where("businessId", "==", BID).get()));
   const alias = new Map(aliases.docs.map((d) => [d.get("aliasKey"), d.get("productId")]));
+  // QuickBooks sub-items ("Fresh Mushrooms:Chestnut Mushrooms") print on invoices as just "Chestnut Mushrooms".
+  aliases.docs.forEach((d) => { const t = d.get("aliasText") || ""; if (t.includes(":")) { const k = norm(t.split(":").pop()); if (k && !alias.has(k)) alias.set(k, d.get("productId")); } });
   const clientByName = new Map();
   const clientList = [];
   clients.docs.forEach((d) => {
