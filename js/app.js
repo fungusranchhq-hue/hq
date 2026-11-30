@@ -100,7 +100,7 @@ async function guarded(btn, fn) {
     $("#gate").hidden = true; $("#view").hidden = false; $("#tabs").hidden = false;
     $("#who").textContent = S.demo ? (S.unconfigured ? "Demo mode (Firebase not connected yet)" : "Demo mode") : me.email;
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
-    const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent, recipients };
+    const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent, recipients, welcomeCall };
     initViews2(ctx); initViews3(ctx);
     ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory", "pickListSends"].forEach((c) => S.watch(c));
     S.watch("inbox", [["status", "in", ["review", "error"]]]);
@@ -404,6 +404,22 @@ function editProduct(id) {
   });
 }
 
+// ---------- welcome messages (sent by the server, which re-checks consent) ----------
+const WELCOME_URL = "https://us-central1-mycopop-hq.cloudfunctions.net/frSendWelcome";
+async function welcomeCall(payload) {
+  const token = await S.idToken?.(); if (!token) return { ok: false };
+  const r = await fetch(WELCOME_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
+  return r.json();
+}
+async function sendWelcome(clientId) {
+  if (S.demo) return;
+  try {
+    const j = await welcomeCall({ clientId });
+    const sent = (j.results || []).filter((r) => r.status === "sent").length, waiting = (j.results || []).some((r) => r.status.startsWith("waiting"));
+    if (sent || waiting) toast(`${sent ? `Welcome ${sent === 1 ? "message" : "messages"} sent. ` : ""}${waiting ? "Welcome text goes out once Twilio approves." : ""}`, 5000);
+  } catch (e) { console.warn("welcome", e); }
+}
+
 // ---------- price / cost history ----------
 // priceHistory: {productId, kind: "cost"|"price", value (per sell unit), effectiveFrom YYYY-MM-DD, source}.
 // A value applies from its date until the next entry. The earliest entry also covers anything before it.
@@ -568,7 +584,7 @@ async function acceptOptIn(reqId) {
     if (r.smsConsent) { k.optIn.sms = { status: "opted-in", at, method: "web-form", by: null, text: r.smsConsentText, requestId: reqId }; k.welcome.sms = "pending"; }
     await S.save("clients", match.id, { contacts: others });
     await S.save("optInRequests", reqId, { status: "added", clientId: match.id, contactId: k.id, handledAt: todayISO(), handledBy: ME.email });
-    return toast(`${r.name} added as a contact`);
+    toast(`${r.name} added as a contact`); sendWelcome(match.id); return;
   }
   const optIn = { ...(match?.optIn || {}) };
   if (r.emailConsent) optIn.email = { status: "opted-in", at, method: "web-form", by: null, text: "Web sign-up form (join.html) email checkbox", requestId: reqId };
@@ -587,6 +603,7 @@ async function acceptOptIn(reqId) {
   const cid = await S.save("clients", match?.id || null, data);
   await S.save("optInRequests", reqId, { status: "added", clientId: cid, handledAt: todayISO(), handledBy: ME.email });
   toast(match ? "Client updated with opt-in" : "Client added");
+  sendWelcome(cid);
 }
 function mergeChannel(a, b) {
   if (!a || a === "none") return b; if (!b || a === b) return a; return "both";
@@ -743,8 +760,10 @@ function editClient(id) {
           data.optIn = optIn; data.welcome = welcome;
         }
         if (!id) { data.orderGuideToken = randomToken(); data.active = true; data.source = "quick-add"; }
-        await S.save("clients", id, data);
+        const savedId = await S.save("clients", id, data);
+        const newConsent = consent || (data.contacts || []).some((k) => Object.values(k.welcome || {}).includes("pending"));
         closeSheet();
+        if (newConsent) sendWelcome(savedId);
         toast(consent ? (need.includes("sms") ? "Signed up. Welcome text will go out once Twilio is approved." : "Signed up. Welcome email queued.") : "Saved");
       });
     };

@@ -286,13 +286,16 @@ functions.http("frSendPickList", async (req, res) => {
     const clients = new Map();
     if (ids.length) (await db.getAll(...ids.map((id) => db.collection("clients").doc(String(id)))))
       .forEach((d) => d.exists && d.get("businessId") === BID && clients.set(d.id, { id: d.id, ...d.data() }));
-    const emails = [], log = [], seen = new Set();
+    const emails = [], texts = [], log = [], seen = new Set(), seenTx = new Set();
     for (const r of recipients) {
       const c = clients.get(r.clientId), k = c && contactsOf(c).find((x) => x.id === r.contactId);
       const base = { pickListId, clientId: r.clientId, contactId: r.contactId, channel: r.channel, client: c?.businessName || "", name: k?.name || "" };
       if (!c || !k || c.active === false) { log.push({ ...base, status: "skipped", error: "contact not found" }); continue; }
       if (r.channel === "text") {
-        log.push({ ...base, to: k.mobile, status: "skipped", error: canGet(k, "text") ? "Texting turns on after Twilio approval" : "no text consent" });
+        if (!canGet(k, "text")) { log.push({ ...base, to: k.mobile, status: "skipped", error: "no text consent" }); continue; }
+        if (!biz.textingEnabled) { log.push({ ...base, to: k.mobile, status: "skipped", error: "Texting turns on after Twilio approval" }); continue; }
+        if (seenTx.has(k.mobile)) continue; seenTx.add(k.mobile);
+        texts.push({ to: k.mobile, _log: { ...base, to: k.mobile } });
         continue;
       }
       if (!canGet(k, "email")) { log.push({ ...base, to: k.email, status: "skipped", error: "no email consent" }); continue; }
@@ -303,12 +306,17 @@ functions.http("frSendPickList", async (req, res) => {
     }
     const results = emails.length ? await gmailSend(emails.map(({ _log, ...m }) => m)) : [];
     emails.forEach((m, i) => log.push({ ...m._log, status: results[i]?.ok ? "sent" : "failed", error: results[i]?.error || null }));
+    // texts: one private message each, from the Fungus Ranch number
+    for (const t of texts) {
+      try { const sid = await twilioSend(t.to, req.body.smsText || text, req.body.mediaUrl || null); log.push({ ...t._log, status: "sent", sid }); }
+      catch (e) { log.push({ ...t._log, status: "failed", error: String(e.message || e) }); }
+    }
     const at = new Date().toISOString();
     const batch = db.batch();
     log.forEach((l) => batch.set(db.collection("pickListSends").doc(), { businessId: BID, ...l, at, by: staffEmail }));
     const sent = log.filter((l) => l.status === "sent").length, failed = log.filter((l) => l.status === "failed").length;
     batch.set(db.collection("pickLists").doc(pickListId), { status: sent ? "sent" : "published", lastSentAt: at,
-      sendLog: FieldValue.arrayUnion({ at, by: staffEmail, how: "email", sent, failed, skipped: log.length - sent - failed }) }, { merge: true });
+      sendLog: FieldValue.arrayUnion({ at, by: staffEmail, how: texts.length && emails.length ? "email+text" : texts.length ? "text" : "email", sent, failed, skipped: log.length - sent - failed }) }, { merge: true });
     await batch.commit();
     res.json({ ok: true, sent, failed, skipped: log.length - sent - failed, log: log.map(({ pickListId, ...l }) => l), remaining: results.remaining ?? null });
   } catch (e) { console.error(e); res.status(500).json({ ok: false, error: String(e.message || e) }); }
@@ -327,4 +335,104 @@ functions.http("frUnsubscribe", async (req, res) => {
   if (contactId === "main") await doc.ref.update({ [`optIn.${key}`]: { ...(c.optIn?.[key] || {}), ...stamp } });
   else await doc.ref.update({ contacts: (c.contacts || []).map((k) => k.id === contactId ? { ...k, optIn: { ...(k.optIn || {}), [key]: { ...(k.optIn?.[key] || {}), ...stamp } } } : k) });
   res.json({ ok: true, business: c.businessName || "" });
+});
+
+
+// =====================================================================
+// Texting (Twilio). Uses an API key; nothing sends unless businesses/fungus-ranch.textingEnabled is true
+// (switched on only after 10DLC approval). Every send re-checks the contact's own SMS consent.
+// =====================================================================
+const FROM_NUMBER = "+15513864870";
+const OWNER_ALERT_SMS = "+12398101839"; // Allen's phone: order replies are forwarded here
+const WELCOME_SMS = "Fungus Ranch: You're signed up for our weekly pick list. Up to 4 msgs/wk. Msg & data rates may apply. Reply HELP for help, STOP to opt out.";
+const HELP_SMS = "Fungus Ranch pick list: email fungusranchhq@gmail.com or text (551) 386-4870. Up to 4 msgs/wk. Msg & data rates may apply. Reply STOP to opt out.";
+async function twilioSend(to, body, mediaUrl = null) {
+  const { TWILIO_ACCOUNT_SID: ac, TWILIO_API_KEY: key, TWILIO_API_SECRET: sec } = process.env;
+  if (!/^AC/.test(ac || "") || !/^SK/.test(key || "") || !sec) throw new Error("Twilio isn't connected yet.");
+  const form = new URLSearchParams({ To: to, From: FROM_NUMBER, Body: body });
+  if (mediaUrl) form.append("MediaUrl", mediaUrl);
+  const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${ac}/Messages.json`, {
+    method: "POST", headers: { Authorization: "Basic " + Buffer.from(`${key}:${sec}`).toString("base64"), "Content-Type": "application/x-www-form-urlencoded" }, body: form });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Twilio ${j.code || r.status}: ${j.message || "send failed"}`);
+  return j.sid;
+}
+async function twilioStatus() {
+  const { TWILIO_ACCOUNT_SID: ac, TWILIO_API_KEY: key, TWILIO_API_SECRET: sec } = process.env;
+  if (!/^AC/.test(ac || "") || !/^SK/.test(key || "") || !sec) return { connected: false };
+  const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${ac}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(FROM_NUMBER)}`, {
+    headers: { Authorization: "Basic " + Buffer.from(`${key}:${sec}`).toString("base64") } });
+  const j = await r.json().catch(() => ({}));
+  return { connected: r.ok, numberFound: !!j.incoming_phone_numbers?.length, smsUrl: j.incoming_phone_numbers?.[0]?.sms_url || null, error: r.ok ? null : j.message };
+}
+
+// Welcome message right after someone opts in (staff presses Save / Add). Email goes now; text once texting is on.
+functions.http("frSendWelcome", async (req, res) => {
+  if (cors(req, res)) return;
+  if (req.method !== "POST") return res.status(405).send("POST only");
+  const staffEmail = await staffFromToken(req).catch(() => null);
+  if (!staffEmail) return res.status(403).json({ ok: false, error: "Sign in again." });
+  const { clientId, statusOnly } = req.body || {};
+  try {
+    const biz = (await db.collection("businesses").doc(BID).get()).data() || {};
+    if (statusOnly) return res.json({ ok: true, textingEnabled: !!biz.textingEnabled, twilio: await twilioStatus().catch((e) => ({ connected: false, error: e.message })) });
+    const ref = db.collection("clients").doc(String(clientId)); const snap = await ref.get();
+    if (!snap.exists || snap.get("businessId") !== BID) return res.status(404).json({ ok: false, error: "Client not found" });
+    const c = snap.data(), out = [];
+    const people = contactsOf(c);
+    for (const k of people) {
+      const w = k.id === "main" ? (c.welcome || {}) : (k.welcome || {});
+      for (const ch of ["email", "sms"]) {
+        if (w[ch] !== "pending" || !canGet(k, ch === "sms" ? "text" : "email")) continue;
+        try {
+          if (ch === "email") {
+            const html = `<div style="font:16px/1.5 Arial,sans-serif;color:#111;max-width:560px"><p>Hi${k.name ? " " + k.name.split(" ")[0] : ""},</p><p>You're signed up for the <b>Fungus Ranch weekly pick list</b>. Every Tuesday you'll get what's fresh this week (truffles, wild and cultivated mushrooms and specialty items) with prices and an easy way to order.</p><p>Order by Thursday for the following Wednesday's delivery.</p><p style="color:#666;font-size:13px">Fungus Ranch LLC · ${biz.mailingAddress || ""}<br><a href="${PUBLIC_BASE}unsubscribe.html?t=${encodeURIComponent(c.orderGuideToken || "")}&c=${encodeURIComponent(k.id)}">Unsubscribe</a> · <a href="${PUBLIC_BASE}privacy.html">Privacy</a></p></div>`;
+            const r = await gmailSend([{ to: k.email, subject: "You're on the Fungus Ranch pick list", html, text: "You're signed up for the Fungus Ranch weekly pick list. It arrives every Tuesday." }]);
+            if (!r[0]?.ok) throw new Error(r[0]?.error || "email failed");
+          } else {
+            if (!biz.textingEnabled) { out.push({ who: k.name || k.mobile, ch, status: "waiting for Twilio approval" }); continue; }
+            await twilioSend(k.mobile, WELCOME_SMS);
+          }
+          if (k.id === "main") await ref.update({ [`welcome.${ch}`]: "sent" });
+          else { const fresh = (await ref.get()).data(); await ref.update({ contacts: (fresh.contacts || []).map((x) => x.id === k.id ? { ...x, welcome: { ...(x.welcome || {}), [ch]: "sent" } } : x) }); }
+          out.push({ who: k.name || k.email || k.mobile, ch, status: "sent" });
+        } catch (e) { out.push({ who: k.name || k.email || k.mobile, ch, status: "failed", error: String(e.message || e) }); }
+      }
+    }
+    res.json({ ok: true, results: out });
+  } catch (e) { console.error(e); res.status(500).json({ ok: false, error: String(e.message || e) }); }
+});
+
+// Twilio calls this when someone texts the Fungus Ranch number (URL carries a secret key).
+// STOP/START update that contact's consent; HELP gets the help text; anything else is treated as an
+// order or question: logged in `orders` and forwarded to Allen by text and email.
+functions.http("frTwilioInbound", async (req, res) => {
+  const twiml = (msg) => res.type("text/xml").send(`<?xml version="1.0" encoding="UTF-8"?><Response>${msg ? `<Message>${msg.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</Message>` : ""}</Response>`);
+  if (!process.env.INGEST_SECRET || req.query.k !== process.env.INGEST_SECRET) return res.status(403).send("forbidden");
+  const from = String(req.body?.From || ""), body = String(req.body?.Body || "").trim();
+  const word = body.toUpperCase().replace(/[^A-Z]/g, "");
+  const STOP = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"], START = ["START", "UNSTOP", "YES", "JOIN"], HELP = ["HELP", "INFO"];
+  const all = await db.collection("clients").where("businessId", "==", BID).get();
+  let hit = null;
+  for (const d of all.docs) { const k = contactsOf(d.data()).find((x) => x.mobile === from); if (k) { hit = { doc: d, k }; break; } }
+  const setSms = async (status, method) => {
+    if (!hit) return;
+    const c = hit.doc.data(), stamp = { status, at: new Date().toISOString(), method, by: null, ...(status === "opted-in" ? { text: `Texted ${word} to ${FROM_NUMBER}` } : {}) };
+    if (hit.k.id === "main") await hit.doc.ref.update({ "optIn.sms": { ...(c.optIn?.sms || {}), ...stamp } });
+    else await hit.doc.ref.update({ contacts: (c.contacts || []).map((x) => x.id === hit.k.id ? { ...x, optIn: { ...(x.optIn || {}), sms: { ...(x.optIn?.sms || {}), ...stamp } } } : x) });
+  };
+  try {
+    if (STOP.includes(word)) { await setSms("opted-out", `replied ${word}`); return twiml(""); } // Twilio sends the standard opt-out confirmation
+    if (START.includes(word)) { await setSms("opted-in", `replied ${word}`); return twiml(""); }
+    if (HELP.includes(word)) return twiml(HELP_SMS);
+    const who = hit ? `${hit.doc.get("businessName") || ""}${hit.k.name ? " (" + hit.k.name + ")" : ""}` : `unknown number ${from}`;
+    await db.collection("orders").add({ businessId: BID, source: "sms", from, body, clientId: hit?.doc.id || null, contactId: hit?.k.id || null, who, status: "new", receivedAt: FieldValue.serverTimestamp() });
+    if (req.query.test !== "1") {
+      const biz = (await db.collection("businesses").doc(BID).get()).data() || {};
+      const owner = (await db.collection("staff").where("businessId", "==", BID).where("role", "==", "owner").limit(1).get()).docs[0]?.id;
+      if (biz.textingEnabled) await twilioSend(OWNER_ALERT_SMS, `Text from ${who}: ${body}`.slice(0, 1500)).catch((e) => console.warn("forward sms", e.message));
+      if (owner) await gmailSend([{ to: owner, subject: `Text order/reply from ${who}`, html: `<p><b>${who}</b> (${from}) texted the Fungus Ranch number:</p><blockquote style="font-size:18px">${body.replace(/</g, "&lt;")}</blockquote>`, text: `${who} (${from}): ${body}` }]).catch((e) => console.warn("forward email", e.message));
+    }
+    return twiml("");
+  } catch (e) { console.error(e); return twiml(""); }
 });

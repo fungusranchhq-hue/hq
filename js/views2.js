@@ -469,6 +469,7 @@ function renderSend(body, pl, biz) {
   const sends = X.get("pickListSends").filter((s) => s.pickListId === pl.id).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   body.innerHTML = `
     <div class="send-status" id="sendStatus"><span class="spinner"></span> Checking email connection…</div>
+    <div class="send-status" id="textStatus"><span class="spinner"></span> Checking texting…</div>
     <div class="toolbar"><input type="search" id="sendQ" placeholder="Search clients or contacts" value="${esc(UI.sendQ || "")}">
       <button class="btn small ghost" id="selAll">Select all</button><button class="btn small ghost" id="selNone">Select none</button></div>
     <div class="count">${rows.filter((r) => r.em || r.tx).length} of ${rows.length} contacts can receive it · ${nEmail} email · ${nText} text selected</div>
@@ -483,7 +484,7 @@ function renderSend(body, pl, biz) {
       <button class="btn gold" id="sendEmail" ${nEmail ? "" : "disabled"}>Send email to ${nEmail}</button>
       <button class="btn" id="sendText" ${texting && nText ? "" : "disabled"} title="${texting ? "" : "Turns on after Twilio approves the 10DLC registration"}">Send text to ${nText}</button>
     </div>
-    ${texting ? "" : `<p class="fine">Texting turns on after Twilio approves the 10DLC registration. Texts will go one-to-one from the Fungus Ranch number.</p>`}
+    ${texting ? `<p class="fine">Each person gets their own text from (551) 386-4870 with the full list in it. Replies come to you by text and email.</p>` : `<p class="fine">Texting turns on after Twilio approves the 10DLC registration. Texts will go one-to-one from the Fungus Ranch number.</p>`}
     <div id="sendResult"></div>
     ${sends.length ? `<div class="section-title">Send log</div><div class="tbl"><table><tr><th>When</th><th>Client</th><th>To</th><th>How</th><th>Result</th></tr>
       ${sends.slice(0, 200).map((s) => `<tr><td>${new Date(s.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</td><td>${esc(s.client)}${s.name ? ` · ${esc(s.name)}` : ""}</td><td>${esc(s.to || "")}</td><td>${s.channel}</td>
@@ -495,6 +496,14 @@ function renderSend(body, pl, biz) {
       : `⚠️ Email sending isn't connected yet. Finish the Gmail script setup (step 3: deploy it as a web app) and send Claude the link.`;
     el.className = "send-status " + (j.connected ? "ok" : "warn");
   }).catch((e) => { const el = X.$("#sendStatus", body); if (el) { el.textContent = "Couldn't check email sending: " + e.message; el.className = "send-status warn"; } });
+  X.welcomeCall({ statusOnly: true }).then((j) => {
+    const el = X.$("#textStatus", body); if (!el) return;
+    const t = j.twilio || {};
+    el.innerHTML = j.textingEnabled && t.connected ? "✅ Texting is on · sends from (551) 386-4870"
+      : !t.connected ? "💬 Texting: Twilio isn't connected to the app yet."
+      : "💬 Texting is connected but switched off until Twilio approves the 10DLC registration.";
+    el.className = "send-status " + (j.textingEnabled && t.connected ? "ok" : "warn");
+  }).catch((e) => { const el = X.$("#textStatus", body); if (el) { el.textContent = "Couldn't check texting: " + e.message; el.className = "send-status warn"; } });
 
   const sq = X.$("#sendQ", body); sq.oninput = () => { UI.sendQ = sq.value; X.render(); };
   X.$$("input[data-key]", body).forEach((cb) => (cb.onchange = () => { sel.set(cb.dataset.key, cb.checked); X.render(); }));
@@ -515,6 +524,16 @@ function renderSend(body, pl, biz) {
       const j = await callSend({ ...content(), recipients: list.map((r) => ({ clientId: r.clientId, contactId: r.contactId, channel: "email" })) });
       result(`<div class="msg ${j.failed ? "err" : "ok"}">Sent to ${j.sent}${j.failed ? `, ${j.failed} failed` : ""}${j.skipped ? `, ${j.skipped} skipped` : ""}.${j.remaining != null ? ` ${j.remaining} emails left today.` : ""}</div>`);
       X.toast(`Pick list emailed to ${j.sent}`);
+    });
+  };
+  X.$("#sendText", body).onclick = async () => {
+    const list = chosen.filter((r) => r.tx);
+    if (!(await X.ask(`Text this week's pick list to ${list.length} ${list.length === 1 ? "person" : "people"} now? Each gets their own private text.`, { yes: "Send texts" }))) return;
+    await X.guarded(X.$("#sendText", body), async () => {
+      await publish(pl, true);
+      const j = await callSend({ ...content(), smsText: textMessage(pl), recipients: list.map((r) => ({ clientId: r.clientId, contactId: r.contactId, channel: "text" })) });
+      result(`<div class="msg ${j.failed ? "err" : "ok"}">Texted ${j.sent}${j.failed ? `, ${j.failed} failed` : ""}${j.skipped ? `, ${j.skipped} skipped` : ""}.</div>`);
+      X.toast(`Pick list texted to ${j.sent}`);
     });
   };
 }
