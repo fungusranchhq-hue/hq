@@ -29,6 +29,7 @@ async function firebaseBackend() {
   const storage = STORAGE_ENABLED ? S.getStorage(app) : null;
   let me = null;
   const unsubs = [];
+  A.getRedirectResult(auth).catch((e) => console.warn("redirect sign-in:", e.code));
 
   return {
     demo: false,
@@ -45,7 +46,24 @@ async function firebaseBackend() {
         cb(me, staff);
       });
     },
-    signIn() { return A.signInWithPopup(auth, new A.GoogleAuthProvider()); },
+    async signIn() {
+      const provider = new A.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      try { return await A.signInWithPopup(auth, provider); }
+      catch (e) {
+        // Phones and embedded browsers often block pop-ups: fall back to a full-page redirect.
+        if (["auth/popup-blocked", "auth/operation-not-supported-in-this-environment", "auth/cancelled-popup-request"].includes(e.code)) {
+          return A.signInWithRedirect(auth, provider);
+        }
+        const friendly = {
+          "auth/operation-not-allowed": "Google sign-in isn't turned on in Firebase yet.",
+          "auth/unauthorized-domain": "This web address isn't allowed to sign in yet.",
+          "auth/popup-closed-by-user": "Sign-in window was closed.",
+          "auth/network-request-failed": "No connection. Try again.",
+        }[e.code];
+        throw new Error(friendly || e.message);
+      }
+    },
     signOut() { unsubs.splice(0).forEach((u) => u()); return A.signOut(auth); },
     watch(coll, extra = []) {
       const q = F.query(F.collection(db, coll), F.where("businessId", "==", BID), ...extra.map(([f, op, val]) => F.where(f, op, val)));
