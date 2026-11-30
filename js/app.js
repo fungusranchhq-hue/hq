@@ -261,9 +261,10 @@ function editProduct(id) {
         <div class="field"><label>Cost / COGS <span class="hint">(per buy unit, as invoiced)</span></label><input name="buyCost" type="number" step="0.01" min="0" inputmode="decimal" value="${p.buyCost ?? (p.currentCost != null ? +(p.currentCost * (p.conversionFactor || 1)).toFixed(4) : "")}"><div class="fine" id="costHint"></div></div>
         <div class="field"><label>Buy unit <span class="hint">(on supplier invoices)</span></label><select name="buyUnit">${unitOpts(p.buyUnit)}</select></div>
         <div class="field"><label>Sell unit <span class="hint">(on pick list)</span></label><select name="sellUnit">${unitOpts(p.sellUnit)}</select></div>
-        <div class="field"><label>Sell units per buy unit</label><input name="conversionFactor" type="number" step="any" min="0" inputmode="decimal" value="${p.conversionFactor ?? 1}"><div class="fine" id="convHint"></div></div>
+        <div class="field"><label>Sell units in 1 buy unit</label><input name="conversionFactor" type="number" step="any" min="0" inputmode="decimal" value="${p.conversionFactor ?? 1}"><div class="fine" id="convHint"></div></div>
         <div class="field"><label>Target margin %</label><input name="targetMargin" type="number" step="1" min="0" max="95" inputmode="numeric" value="${p.targetMargin != null ? Math.round(p.targetMargin * 100) : 40}"></div>
       </div>
+      <div class="callout fine" id="unitWarn" hidden>You changed the sell unit. Keep it matching how you invoice this item in QuickBooks (lb for mushrooms, oz for truffles), or past sales won't line up with the new price.</div>
       <div class="field" id="effRow" hidden><label>Price/cost change takes effect <span class="hint">(sales before this date keep the old numbers)</span></label>
         <input name="effectiveFrom" type="date" value="${todayISO().slice(0, 10)}" max="${todayISO().slice(0, 10)}">
         <div class="check"><input type="checkbox" id="pAlways" name="always"><label for="pAlways">It's always been this. Apply it to all past sales too.</label></div></div>
@@ -285,10 +286,11 @@ function editProduct(id) {
     </form>`, (body) => {
     const f = $("#pf", body);
     let newPhoto = null;
-    const updHint = () => {
-      const cf = Number(f.conversionFactor.value) || 0;
-      $("#convHint", body).textContent = cf ? `1 ${f.buyUnit.value} = ${cf} ${f.sellUnit.value}` : "";
-    };
+    // ---- units: one refresh() keeps conversion, cost per sell unit, margin and the "takes effect" box in step
+    const STD = { lb: { oz: 16, lb: 1, g: 453.592, kg: 0.453592 }, oz: { oz: 1, lb: 0.0625, g: 28.3495, kg: 0.0283495 },
+                  kg: { kg: 1, lb: 2.20462, oz: 35.274, g: 1000 }, g: { g: 1, kg: 0.001, oz: 0.035274, lb: 0.00220462 } };
+    const stdFactor = (from, to) => STD[from]?.[to] ?? (from === to ? 1 : null); // sell units in 1 buy unit
+    let lastSell = f.sellUnit.value;
     const sellCost = () => { const c = f.buyCost.value === "" ? null : Number(f.buyCost.value); const cf = Number(f.conversionFactor.value) || 1; return c == null ? null : c / cf; };
     const updMargin = () => {
       const cost = sellCost(), price = f.currentPrice.value === "" ? null : Number(f.currentPrice.value);
@@ -297,10 +299,10 @@ function editProduct(id) {
       const m = marginOf(price, cost), sug = suggestedPrice(cost, target);
       const box = $("#marginBox", body);
       if (cost == null) { box.innerHTML = `Add a cost to see the margin and a suggested price.`; return; }
-      box.innerHTML = `<div class="kv">Cost <b>${money(cost)}</b>/${esc(unit)} · Price <b>${money(price)}</b> · Profit <b>${price ? money(price - cost) : "—"}</b>/${esc(unit)}</div>
+      box.innerHTML = `<div class="kv">Cost <b>${money(cost)}</b>/${esc(unit)} · Price <b>${money(price)}</b>/${esc(unit)} · Profit <b>${price ? money(price - cost) : "—"}</b>/${esc(unit)}</div>
         <div class="kv">Margin <b style="color:${m != null && m < target ? "var(--bad)" : "var(--ok)"}">${pct(m)}</b> vs target ${pct(target)}
-        · Price for ${pct(target)}: <b>${money(sug)}</b> ${sug ? `<button type="button" class="btn small ghost" id="useSug">Use</button>` : ""}</div>`;
-      const u = $("#useSug", body); if (u) u.onclick = () => { f.currentPrice.value = sug.toFixed(2); updMargin(); };
+        · Price for ${pct(target)}: <b>${money(sug)}</b>/${esc(unit)} ${sug ? `<button type="button" class="btn small ghost" id="useSug">Use</button>` : ""}</div>`;
+      const u = $("#useSug", body); if (u) u.onclick = () => { f.currentPrice.value = sug.toFixed(2); refresh(); };
     };
     const changed = () => {
       const c = sellCost(), pr = f.currentPrice.value === "" ? null : Number(f.currentPrice.value);
@@ -309,20 +311,32 @@ function editProduct(id) {
       return { dc, dp, c, pr };
     };
     const updEff = () => { const ch = changed(); $("#effRow", body).hidden = !(ch.dc || ch.dp); };
-    $("#pAlways", body).onchange = (e) => { f.effectiveFrom.disabled = e.target.checked; };
-    ["buyCost", "currentPrice", "conversionFactor"].forEach((n) => f[n].addEventListener("input", updEff));
-    if (id) renderHistory(id, $("#histBody", body));
-    ["conversionFactor", "buyUnit", "sellUnit"].forEach((n) => f[n].addEventListener("input", updHint)); updHint();
-    ["conversionFactor", "buyUnit", "sellUnit", "buyCost", "currentPrice", "targetMargin"].forEach((n) => { f[n].addEventListener("input", updMargin); f[n].addEventListener("change", updMargin); }); updMargin();
-    f.category.onchange = () => {
-      if (!id) { const c = CATEGORIES.find((c) => c.id === f.category.value); f.sellUnit.value = c.sellUnit; f.buyUnit.value = c.sellUnit; f.conversionFactor.value = 1; updHint(); }
+    const refresh = () => {
+      const std = stdFactor(f.buyUnit.value, f.sellUnit.value);
+      if (std != null) { f.conversionFactor.value = +std.toFixed(6); f.conversionFactor.readOnly = true; }
+      else f.conversionFactor.readOnly = false; // case, each, flat…: you say how many sell units are in one
+      const cf = Number(f.conversionFactor.value) || 0;
+      $("#convHint", body).textContent = !cf ? "How many sell units are in one buy unit?" :
+        std != null ? `Standard: 1 ${f.buyUnit.value} = ${+cf.toFixed(4)} ${f.sellUnit.value}` : `1 ${f.buyUnit.value} = ${cf} ${f.sellUnit.value} (you set this)`;
+      updMargin(); updEff();
     };
-    f.buyUnit.addEventListener("change", () => {
-      const pair = `${f.buyUnit.value}>${f.sellUnit.value}`;
-      const known = { "lb>oz": 16, "kg>oz": 35.274, "kg>lb": 2.20462, "g>oz": 0.035274, "oz>lb": 0.0625, "lb>lb": 1, "oz>oz": 1 };
-      if (known[pair]) { f.conversionFactor.value = known[pair]; updHint(); }
+    $("#pAlways", body).onchange = (e) => { f.effectiveFrom.disabled = e.target.checked; };
+    // Changing the sell unit converts the price so $22/lb doesn't silently become $22/oz.
+    f.sellUnit.addEventListener("change", () => {
+      const k = stdFactor(lastSell, f.sellUnit.value);
+      if (k && k !== 1 && f.currentPrice.value !== "") {
+        const was = Number(f.currentPrice.value); f.currentPrice.value = (was / k).toFixed(2);
+        toast(`Price converted: ${money(was)}/${lastSell} → ${money(was / k)}/${f.sellUnit.value}`, 4000);
+      }
+      if (id && lastSell !== f.sellUnit.value) $("#unitWarn", body).hidden = false;
+      lastSell = f.sellUnit.value;
     });
-    f.sellUnit.addEventListener("change", () => f.buyUnit.dispatchEvent(new Event("change")));
+    if (id) renderHistory(id, $("#histBody", body));
+    ["conversionFactor", "buyUnit", "sellUnit", "buyCost", "currentPrice", "targetMargin"].forEach((n) => { f[n].addEventListener("input", refresh); f[n].addEventListener("change", refresh); });
+    refresh();
+    f.category.onchange = () => {
+      if (!id) { const c = CATEGORIES.find((c) => c.id === f.category.value); f.sellUnit.value = c.sellUnit; f.buyUnit.value = c.sellUnit; lastSell = c.sellUnit; refresh(); }
+    };
     $("#heroFile", body).onchange = (e) => {
       newPhoto = e.target.files[0]; if (!newPhoto) return;
       const img = $("#heroImg", body); img.src = URL.createObjectURL(newPhoto); img.style.visibility = "visible";

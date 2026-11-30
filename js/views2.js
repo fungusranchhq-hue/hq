@@ -325,11 +325,19 @@ export function renderPickList(view) {
     return;
   }
   if (UI.plView === "text") {
-    const msg = textMessage(pl);
-    body.innerHTML = `<div class="sms"><div class="bubble">${esc(msg).replace(/\n/g, "<br>")}</div><div class="fine">${msg.length} characters${msg.length > 320 ? " (long: may cost extra segments)" : ""}</div></div>
-      <div class="toolbar"><button class="btn small" id="copyText">Copy text</button></div>
-      <p class="fine">Texting turns on after Twilio approves the 10DLC registration. Until then, the link in this text opens the web page.</p>`;
-    X.$("#copyText", body).onclick = () => navigator.clipboard.writeText(msg).then(() => X.toast("Text copied"));
+    const msg = textMessage(pl), feat = (pl.items || []).find((i) => i.featured && i.photo);
+    body.innerHTML = `<div class="sms-wrap"><div class="sms"><div class="bubble" id="smsBubble">${esc(msg).replace(/\n/g, "<br>")}</div><div class="fine" id="smsInfo">${smsInfo(msg, !!feat)}</div></div>
+      <div class="sms-edit"><div class="field"><label>Text message <span class="hint">${pl.smsText ? "(edited by you)" : "(written automatically from the list)"}</span></label>
+        <textarea id="smsText" rows="14">${esc(msg)}</textarea></div>
+        <div class="toolbar"><button class="btn small" id="copyText">Copy text</button>${pl.smsText ? `<button class="btn small ghost" id="resetText">Reset to automatic</button>` : ""}</div>
+        <p class="fine">The text follows the list automatically until you edit it here. Texting turns on after Twilio approves the 10DLC registration.</p></div></div>`;
+    let t; const ta = X.$("#smsText", body);
+    ta.oninput = () => {
+      X.$("#smsBubble", body).innerHTML = esc(ta.value).replace(/\n/g, "<br>"); X.$("#smsInfo", body).textContent = smsInfo(ta.value, !!feat);
+      clearTimeout(t); t = setTimeout(() => X.S().save("pickLists", pl.id, { smsText: ta.value.trim() === autoText(pl).trim() ? null : ta.value }), 700);
+    };
+    X.$("#copyText", body).onclick = () => navigator.clipboard.writeText(ta.value).then(() => X.toast("Text copied"));
+    const rs = X.$("#resetText", body); if (rs) rs.onclick = async () => { await X.S().save("pickLists", pl.id, { smsText: null }); X.toast("Back to automatic"); };
     return;
   }
 
@@ -386,10 +394,31 @@ async function publish(pl, quiet = false) {
 }
 
 const SECTIONS = [["truffles", "Truffles"], ["mushrooms", "Mushrooms"], ["specialty", "Specialty"], ["other", "Also available"]];
-function textMessage(pl) {
-  const feat = (pl.items || []).filter((i) => i.featured).map((i) => i.name);
-  const lead = feat.length ? feat.slice(0, 2).join(" + ") : (pl.items || []).slice(0, 2).map((i) => i.name).join(" + ");
-  return `Fungus Ranch pick list is up! ${lead ? lead + " this week. " : ""}Order by Thu ${fmtShort(pl.cutoff)} for Wed ${fmtShort(pl.deliveryDate)} delivery: ${PUBLIC_BASE}picklist.html?w=${pl.id}\nReply STOP to opt out.`;
+// The whole list goes in the text so a chef can order straight from it; the link is optional.
+// Plain characters only (no star / accents) so carriers don't switch to the shorter Unicode format.
+const plain = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-");
+const shortDate = (d) => { const x = new Date(d + "T12:00:00"); return `${x.toLocaleDateString(undefined, { weekday: "short" })} ${x.getMonth() + 1}/${x.getDate()}`; };
+const smsPrice = (p) => (p == null ? "ask" : Number.isInteger(+p) ? `$${+p}` : `$${Number(p).toFixed(2)}`);
+export function autoText(pl) {
+  const items = pl.items || [];
+  const lines = ["Fungus Ranch pick list", `Order by ${shortDate(pl.cutoff)} for ${shortDate(pl.deliveryDate)} delivery`];
+  for (const [id, label] of SECTIONS) {
+    const rows = items.filter((i) => (i.category || "other") === id);
+    if (!rows.length) continue;
+    lines.push("", label.toUpperCase());
+    rows.forEach((i) => lines.push(`${i.featured ? "*" : ""}${plain(i.name)} ${smsPrice(i.price)}/${i.unit}${i.note ? ` (${plain(i.note)})` : ""}`));
+  }
+  lines.push("", `Reply with your order, e.g. "5 lb chanterelle". Photos + full list: ${PUBLIC_BASE}picklist.html?w=${pl.id}`, "Reply STOP to opt out.");
+  return lines.join("\n");
+}
+function textMessage(pl) { return pl.smsText || autoText(pl); }
+// SMS: 160 plain characters per segment (153 when split; 70/67 with special characters). With a photo it's one MMS up to 1600.
+function smsInfo(msg, hasPhoto) {
+  const gsm = /^[\x20-\x7E\n]*$/.test(msg);
+  const per = gsm ? 153 : 67, single = gsm ? 160 : 70;
+  const segs = msg.length <= single ? 1 : Math.ceil(msg.length / per);
+  if (hasPhoto) return `${msg.length} characters · goes as one picture message (MMS)${msg.length > 1600 ? " (too long for one MMS: trim it)" : ""}`;
+  return `${msg.length} characters · ${segs} text segment${segs > 1 ? "s" : ""}${gsm ? "" : " (special characters make segments shorter)"} · shows as one message on their phone`;
 }
 
 // Email-safe HTML: tables + inline styles, absolute image URLs.
