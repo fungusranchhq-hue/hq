@@ -9,6 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
+import { randomBytes } from "node:crypto";
 
 const BID = "fungus-ranch";
 const adminApp = initializeApp();
@@ -100,14 +101,18 @@ async function loadMaps() {
   const [aliases, clients, suppliers, staff] = await Promise.all(["productAliases", "clients", "suppliers", "staff"].map((c) => db.collection(c).where("businessId", "==", BID).get()));
   const alias = new Map(aliases.docs.map((d) => [d.get("aliasKey"), d.get("productId")]));
   const clientByName = new Map();
-  clients.docs.forEach((d) => { for (const n of [d.get("quickbooksName"), d.get("businessName")]) if (n) clientByName.set(norm(n), d.id); });
+  const clientList = [];
+  clients.docs.forEach((d) => {
+    for (const n of [d.get("quickbooksName"), d.get("businessName"), ...(d.get("otherQuickbooksNames") || [])]) if (n) clientByName.set(norm(n), d.id);
+    if (d.get("active") !== false) clientList.push({ id: d.id, name: d.get("businessName") || d.get("quickbooksName") || "" });
+  });
   const supplierByEmail = new Map();
   suppliers.docs.forEach((d) => (d.get("invoiceEmails") || []).forEach((e) => supplierByEmail.set(String(e).toLowerCase(), { id: d.id, name: d.get("name") })));
   // For invoices forwarded by staff: match the printed seller name against supplier names and "also known as" names.
   const supplierNames = suppliers.docs.map((d) => ({ id: d.id, name: d.get("name"),
     keys: [d.get("name"), ...(d.get("aka") || [])].map(norm).filter((k) => k.length >= 4) }));
   const staffEmails = new Set(staff.docs.map((d) => d.id.toLowerCase()));
-  return { alias, clientByName, supplierByEmail, supplierNames, staffEmails };
+  return { alias, clientByName, clientList, supplierByEmail, supplierNames, staffEmails };
 }
 function supplierForSeller(seller, maps) {
   const s = norm(seller);
@@ -116,11 +121,31 @@ function supplierForSeller(seller, maps) {
 }
 const kindOf = (item) => { const n = item.toLowerCase(); return /cc fee|late fee/.test(n) ? "fee" : /shipping/.test(n) ? "shipping" : /mycopop/.test(n) ? "mycopop" : "product"; };
 
+// "The Catbird Seat, LLC" ≈ "Catbird Seat": compare names without filler words.
+const coreName = (s) => norm(s).replace(/\b(the|llc|inc|co|restaurant|restaurants|bar|kitchen|nashville|hospitality|group)\b/g, " ").replace(/\s+/g, " ").trim();
+function lookAlike(name, maps) {
+  const a = coreName(name); if (a.length < 4) return null;
+  return maps.clientList.find((c) => { const b = coreName(c.name); return b.length >= 4 && (a.includes(b) || b.includes(a)); }) || null;
+}
+// A customer QuickBooks knows but the app doesn't: make a profile flagged for setup (never with consent).
+async function newClientFromInvoice(inv, num, maps) {
+  const ref = db.collection("clients").doc();
+  const maybe = lookAlike(inv.buyer, maps);
+  await ref.set({ businessId: BID, businessName: inv.buyer, quickbooksName: inv.buyer, contactName: "", email: null, mobile: null,
+    channel: "none", optIn: {}, contacts: [], active: true, standingOrder: false, orderGuideToken: randomBytes(18).toString("base64url"),
+    source: "quickbooks-invoice", needsReview: true, needsReviewReason: `New customer on QuickBooks invoice #${num || "?"}`,
+    possibleMatch: maybe ? { id: maybe.id, name: maybe.name } : null, createdAt: FieldValue.serverTimestamp() });
+  maps.clientByName.set(norm(inv.buyer), ref.id);
+  maps.clientList.push({ id: ref.id, name: inv.buyer });
+  return ref.id;
+}
+
 async function recordSale(inv, msg, maps) {
   const num = String(inv.invoiceNumber || "").trim();
   const existing = num ? await db.collection("sales").where("businessId", "==", BID).where("invoiceNumber", "==", num).limit(1).get() : null;
   const saleId = existing?.docs[0]?.id || (num ? `inv-${num}` : `msg-${msg.messageId}`);
-  const clientId = maps.clientByName.get(norm(inv.buyer)) || null;
+  let clientId = maps.clientByName.get(norm(inv.buyer)) || null, newClient = false;
+  if (!clientId && inv.buyer && !/fungus ranch/i.test(inv.buyer)) { clientId = await newClientFromInvoice(inv, num, maps); newClient = true; }
   const batch = db.batch();
   const old = await db.collection("saleLines").where("saleId", "==", saleId).get();
   old.docs.forEach((d) => batch.delete(d.ref)); // a re-sent / edited invoice replaces its lines
@@ -141,7 +166,7 @@ async function recordSale(inv, msg, maps) {
     });
   });
   await batch.commit();
-  return { type: "sale", id: saleId, clientMatched: !!clientId, lines: inv.lines.length, unmatched };
+  return { type: "sale", id: saleId, clientMatched: !!clientId && !newClient, newClient, lines: inv.lines.length, unmatched };
 }
 
 async function recordPurchase(inv, msg, supplier, maps) {

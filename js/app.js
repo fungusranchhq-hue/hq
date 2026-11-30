@@ -108,7 +108,8 @@ async function guarded(btn, fn) {
     ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory", "pickListSends"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
     const apBadge = () => { const n = get("purchases").filter((p) => p.status !== "logged").length + get("inbox").length; const b = $("#apBadge"); b.hidden = !n; b.textContent = n; };
     subscribe("purchases", apBadge); subscribe("inbox", apBadge);
-    subscribe("optInRequests", (rows) => { const n = rows.filter((r) => r.status === "new").length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; });
+    const clientBadge = () => { const n = get("optInRequests").filter((r) => r.status === "new").length + get("clients").filter((c) => c.needsReview).length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; };
+    subscribe("optInRequests", clientBadge); subscribe("clients", clientBadge);
     const t = (location.hash || "").slice(1); if (t) TAB = t;
     render();
   });
@@ -529,10 +530,16 @@ function renderClients(view) {
   if (f !== "inactive") rows = rows.filter((c) => c.active !== false); else rows = rows.filter((c) => c.active === false);
   rows.sort((a, b) => (a.businessName || a.contactName || "").localeCompare(b.businessName || b.contactName || ""));
   const reqs = get("optInRequests").filter((r) => r.status === "new");
+  const review = get("clients").filter((c) => c.needsReview);
   const all = get("clients").filter((c) => c.active !== false);
 
   view.innerHTML = `
-    ${reqs.length ? `<div class="section-title" style="margin-top:0">New web sign-ups · ${reqs.length}</div>
+    ${review.length ? `<div class="section-title" style="margin-top:0">Needs attention · ${review.length}</div>
+      <div class="list attn-list">${review.map((c) => `<div class="row" style="cursor:default"><div class="grow">
+        <div class="t">${esc(c.businessName)}</div>
+        <div class="s">${esc(c.needsReviewReason || "New client")}${c.possibleMatch ? ` · looks like <b>${esc(c.possibleMatch.name)}</b>?` : ""}</div></div>
+        <div class="r"><button class="btn small" data-setup="${esc(c.id)}">Set up</button> <button class="btn small ghost" data-merge="${esc(c.id)}">Same as…</button> <button class="btn small ghost" data-notclient="${esc(c.id)}">Not a client</button></div></div>`).join("")}</div>` : ""}
+    ${reqs.length ? `<div class="section-title" style="${review.length ? "" : "margin-top:0"}">New web sign-ups · ${reqs.length}</div>
       <div class="list">${reqs.map((r) => `<div class="row" data-req="${esc(r.id)}">
         <div class="grow"><div class="t">${esc(r.business)} · ${esc(r.name)}</div>
         <div class="s">${esc([r.email, r.mobile && fmtPhone(r.mobile)].filter(Boolean).join(" · "))} · wants ${esc(r.channel)}</div></div>
@@ -553,10 +560,40 @@ function renderClients(view) {
   $("#quickAdd", view).onclick = () => editClient(null);
   $$(".row[data-id]", view).forEach((r) => (r.onclick = () => editClient(r.dataset.id)));
   $$("[data-accept]", view).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); acceptOptIn(b.dataset.accept); }));
+  $$("[data-setup]", view).forEach((b) => (b.onclick = () => editClient(b.dataset.setup)));
+  $$("[data-notclient]", view).forEach((b) => (b.onclick = async () => {
+    const c = get("clients").find((x) => x.id === b.dataset.notclient);
+    if (!(await ask(`Hide ${c.businessName}? Its sales stay on the dashboard; it just won't show as a client.`, { yes: "Hide" }))) return;
+    await S.save("clients", c.id, { needsReview: false, active: false }); toast("Hidden");
+  }));
+  $$("[data-merge]", view).forEach((b) => (b.onclick = () => mergeClient(b.dataset.merge)));
   $$("[data-dismiss]", view).forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation(); if (!await ask("Dismiss this sign-up without adding the client?")) return;
     await S.save("optInRequests", b.dataset.dismiss, { status: "dismissed", handledAt: todayISO(), handledBy: ME.email });
   }));
+}
+
+// QuickBooks used a different name for a client we already have: move its sales over and remember the name.
+function mergeClient(dupId) {
+  const dup = get("clients").find((x) => x.id === dupId); if (!dup) return;
+  const others = get("clients").filter((x) => x.id !== dupId && x.active !== false).sort((a, b) => (a.businessName || "").localeCompare(b.businessName || ""));
+  openSheet("Same client as…", `<form id="mg">
+    <p><b>${esc(dup.businessName)}</b> from QuickBooks is the same as:</p>
+    <div class="field"><select name="target">${others.map((o) => `<option value="${esc(o.id)}" ${o.id === dup.possibleMatch?.id ? "selected" : ""}>${esc(o.businessName || o.contactName)}</option>`).join("")}</select></div>
+    <p class="fine">Its invoices move to that client, and "${esc(dup.quickbooksName || dup.businessName)}" is remembered so future invoices match automatically.</p>
+    <div class="actions"><div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="mgOk">Merge</button></div></div></form>`, (body) => {
+    const f = $("#mg", body);
+    f.onsubmit = (e) => { e.preventDefault(); guarded($("#mgOk", body), async () => {
+      const target = get("clients").find((x) => x.id === f.target.value);
+      const names = [...new Set([...(target.otherQuickbooksNames || []), dup.quickbooksName, dup.businessName].filter((n) => n && n !== target.quickbooksName && n !== target.businessName))];
+      await S.save("clients", target.id, { otherQuickbooksNames: names });
+      const sales = get("sales").filter((s) => s.clientId === dupId), lines = get("saleLines").filter((l) => l.clientId === dupId);
+      if (sales.length) await S.saveMany("sales", sales.map((s) => ({ id: s.id, data: { clientId: target.id } })));
+      if (lines.length) await S.saveMany("saleLines", lines.map((l) => ({ id: l.id, data: { clientId: target.id } })));
+      await S.remove("clients", dupId);
+      closeSheet(); toast(`Merged into ${target.businessName}: ${sales.length} invoice${sales.length === 1 ? "" : "s"} moved`);
+    }); };
+  });
 }
 
 function findClientMatch({ email, mobile, businessName }, excludeId) {
@@ -751,6 +788,7 @@ function editClient(id) {
         let extra; try { extra = finishContacts(); } catch (err) { return toast(err.message, 5000); }
         const data = { businessName, contactName, email: email || null, mobile, channel, standingOrder: f.standingOrder.checked, notes: f.notes.value.trim(), contacts: extra };
         if (id) data.active = f.active.checked;
+        if (id && c.needsReview) data.needsReview = false;
         if (consent) {
           const at = todayISO(); const optIn = { ...(c.optIn || {}) }; const welcome = { ...(c.welcome || {}) };
           for (const n of need) {

@@ -194,3 +194,5 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 
 .send-actions { position: static !important; padding: 4px 0 10px; }
 .recips { max-height: none; }
+.attn-list .row { border-left: 4px solid var(--gold); }
+.attn-list .r { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
