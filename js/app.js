@@ -154,13 +154,24 @@ function renderProducts(view) {
   $$(".row[data-id]", view).forEach((r) => (r.onclick = () => editProduct(r.dataset.id)));
 }
 
+// Gross margin on price: (price - cost) / price. Suggested price hits the target margin: cost / (1 - target).
+export function marginOf(price, cost) { return price > 0 && cost != null ? (price - cost) / price : null; }
+export function suggestedPrice(cost, target) { return cost != null && target < 1 ? cost / (1 - target) : null; }
+function marginPill(p) {
+  const m = marginOf(p.currentPrice, p.currentCost);
+  if (m == null) return p.currentCost == null ? '<span class="pill warn">no cost</span>' : "";
+  const below = m < (p.targetMargin ?? 0.4) - 0.0001;
+  return `<span class="pill ${below ? "bad" : "ok"}">${pct(m)}${below ? " below target" : ""}</span>`;
+}
+
 function productRow(p) {
   const unit = p.sellUnit || "unit";
   return `<div class="row ${p.active === false ? "inactive" : ""}" data-id="${esc(p.id)}">
     ${p.heroPhotoUrl ? `<img class="thumb" src="${esc(p.heroPhotoUrl)}" alt="" loading="lazy">` : `<div class="thumb"></div>`}
     <div class="grow"><div class="t">${esc(p.name)}</div>
-      <div class="s">${p.seasonal ? '<span class="pill">seasonal</span>' : ""}${p.active === false ? '<span class="pill">inactive</span>' : ""}target ${pct(p.targetMargin)} · ${esc(p.buyUnit || "?")} → ${esc(unit)}</div></div>
-    <div class="r"><b>${money(p.currentPrice)}</b><div class="s">per ${esc(unit)}</div></div>
+      <div class="s">${p.seasonal ? '<span class="pill">seasonal</span>' : ""}${p.active === false ? '<span class="pill">inactive</span>' : ""}target ${pct(p.targetMargin)}</div></div>
+    <div class="r"><b>${money(p.currentPrice)}</b><span class="s">/${esc(unit)}</span>
+      <div class="s">cost ${money(p.currentCost)}</div><div>${marginPill(p)}</div></div>
   </div>`;
 }
 
@@ -174,12 +185,14 @@ function editProduct(id) {
       <div class="field"><label>Name</label><input name="name" type="text" required value="${esc(p.name || "")}"></div>
       <div class="grid2">
         <div class="field"><label>Category</label><select name="category">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === p.category ? "selected" : ""}>${c.label}</option>`).join("")}</select></div>
-        <div class="field"><label>Price <span class="hint">(per sell unit)</span></label><input name="currentPrice" type="number" step="0.01" min="0" inputmode="decimal" value="${p.currentPrice ?? ""}"></div>
+        <div class="field"><label>Sell price <span class="hint">(per sell unit)</span></label><input name="currentPrice" type="number" step="0.01" min="0" inputmode="decimal" value="${p.currentPrice ?? ""}"></div>
+        <div class="field"><label>Cost / COGS <span class="hint">(per buy unit, as invoiced)</span></label><input name="buyCost" type="number" step="0.01" min="0" inputmode="decimal" value="${p.buyCost ?? (p.currentCost != null ? +(p.currentCost * (p.conversionFactor || 1)).toFixed(4) : "")}"><div class="fine" id="costHint"></div></div>
         <div class="field"><label>Buy unit <span class="hint">(on supplier invoices)</span></label><select name="buyUnit">${unitOpts(p.buyUnit)}</select></div>
         <div class="field"><label>Sell unit <span class="hint">(on pick list)</span></label><select name="sellUnit">${unitOpts(p.sellUnit)}</select></div>
         <div class="field"><label>Sell units per buy unit</label><input name="conversionFactor" type="number" step="any" min="0" inputmode="decimal" value="${p.conversionFactor ?? 1}"><div class="fine" id="convHint"></div></div>
         <div class="field"><label>Target margin %</label><input name="targetMargin" type="number" step="1" min="0" max="95" inputmode="numeric" value="${p.targetMargin != null ? Math.round(p.targetMargin * 100) : 40}"></div>
       </div>
+      <div id="marginBox" class="callout" style="margin:4px 0 16px"></div>
       <div class="field"><label>Pick list blurb <span class="hint">(optional)</span></label><textarea name="description" rows="2">${esc(p.description || "")}</textarea></div>
       <div class="check"><input type="checkbox" id="pActive" name="active" ${p.active !== false ? "checked" : ""}><label for="pActive">Active (shows up when building the pick list)</label></div>
       <div class="check"><input type="checkbox" id="pSeasonal" name="seasonal" ${p.seasonal ? "checked" : ""}><label for="pSeasonal">Seasonal</label></div>
@@ -200,7 +213,21 @@ function editProduct(id) {
       const cf = Number(f.conversionFactor.value) || 0;
       $("#convHint", body).textContent = cf ? `1 ${f.buyUnit.value} = ${cf} ${f.sellUnit.value}` : "";
     };
+    const sellCost = () => { const c = f.buyCost.value === "" ? null : Number(f.buyCost.value); const cf = Number(f.conversionFactor.value) || 1; return c == null ? null : c / cf; };
+    const updMargin = () => {
+      const cost = sellCost(), price = f.currentPrice.value === "" ? null : Number(f.currentPrice.value);
+      const target = (Number(f.targetMargin.value) || 0) / 100, unit = f.sellUnit.value;
+      $("#costHint", body).textContent = cost != null && f.buyUnit.value !== unit ? `= ${money(cost)} per ${unit}` : "";
+      const m = marginOf(price, cost), sug = suggestedPrice(cost, target);
+      const box = $("#marginBox", body);
+      if (cost == null) { box.innerHTML = `Add a cost to see the margin and a suggested price.`; return; }
+      box.innerHTML = `<div class="kv">Cost <b>${money(cost)}</b>/${esc(unit)} · Price <b>${money(price)}</b> · Profit <b>${price ? money(price - cost) : "—"}</b>/${esc(unit)}</div>
+        <div class="kv">Margin <b style="color:${m != null && m < target ? "var(--bad)" : "var(--ok)"}">${pct(m)}</b> vs target ${pct(target)}
+        · Price for ${pct(target)}: <b>${money(sug)}</b> ${sug ? `<button type="button" class="btn small ghost" id="useSug">Use</button>` : ""}</div>`;
+      const u = $("#useSug", body); if (u) u.onclick = () => { f.currentPrice.value = sug.toFixed(2); updMargin(); };
+    };
     ["conversionFactor", "buyUnit", "sellUnit"].forEach((n) => f[n].addEventListener("input", updHint)); updHint();
+    ["conversionFactor", "buyUnit", "sellUnit", "buyCost", "currentPrice", "targetMargin"].forEach((n) => { f[n].addEventListener("input", updMargin); f[n].addEventListener("change", updMargin); }); updMargin();
     f.category.onchange = () => {
       if (!id) { const c = CATEGORIES.find((c) => c.id === f.category.value); f.sellUnit.value = c.sellUnit; f.buyUnit.value = c.sellUnit; f.conversionFactor.value = 1; updHint(); }
     };
@@ -239,6 +266,9 @@ function editProduct(id) {
           buyUnit: f.buyUnit.value, sellUnit: f.sellUnit.value,
           conversionFactor: Number(f.conversionFactor.value) || 1,
           currentPrice: f.currentPrice.value === "" ? null : Number(f.currentPrice.value),
+          buyCost: f.buyCost.value === "" ? null : Number(f.buyCost.value),
+          currentCost: sellCost() == null ? null : +sellCost().toFixed(4),
+          costSource: "manual", // Phase 2: lots from supplier invoices will set this to "invoice"
           targetMargin: Math.min(0.95, Math.max(0, (Number(f.targetMargin.value) || 0) / 100)),
           description: f.description.value.trim(),
           active: f.active.checked, seasonal: f.seasonal.checked,
