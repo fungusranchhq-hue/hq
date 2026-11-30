@@ -213,3 +213,4 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .goal-bar div { height: 100%; background: var(--gold); border-radius: 999px; }
 .tbl tr.cur td { background: #fff8f8; }
 .tbl td.neg { color: var(--bad); }
+.pay-settings select { width: auto; padding: 6px 8px; margin-left: 4px; }

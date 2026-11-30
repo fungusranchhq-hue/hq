@@ -15,8 +15,12 @@ const WEEKS_PER_MONTH = 52 / 12;
 export function renderPayroll(view) {
   const { esc, money, get } = X;
   const biz = get("businesses")[0] || {};
-  const overheadMo = biz.overheadMonthly ?? 367, drawMo = biz.drawTargetMonthly ?? 500;
-  const ohWk = overheadMo / WEEKS_PER_MONTH, drawWk = drawMo / WEEKS_PER_MONTH, needWk = ohWk + drawWk;
+  // Each amount can be entered per week or per month; everything is worked out per week.
+  const oh = { amt: biz.overheadAmount ?? biz.overheadMonthly ?? 368, per: biz.overheadPeriod ?? (biz.overheadAmount == null && biz.overheadMonthly != null ? "month" : "week") };
+  const dr = { amt: biz.drawAmount ?? biz.drawTargetMonthly ?? 500, per: biz.drawPeriod ?? (biz.drawAmount == null && biz.drawTargetMonthly != null ? "month" : "week") };
+  const weekly = (x) => (x.per === "month" ? x.amt / WEEKS_PER_MONTH : x.amt);
+  const ohWk = weekly(oh), drawWk = weekly(dr), needWk = ohWk + drawWk;
+  const overheadMo = ohWk * WEEKS_PER_MONTH, drawMo = drawWk * WEEKS_PER_MONTH;
   const draws = new Map(get("ownerDraws").map((d) => [d.id, d]));
   const lines = enrichedLines();
 
@@ -45,9 +49,11 @@ export function renderPayroll(view) {
 
   view.innerHTML = `
     <div class="pay-settings">
-      <label>Overhead <span class="fine">per month</span><span class="money-in">$<input type="number" id="ohMo" step="1" min="0" inputmode="decimal" value="${overheadMo}"></span></label>
-      <label>Your salary target <span class="fine">per month</span><span class="money-in">$<input type="number" id="drMo" step="1" min="0" inputmode="decimal" value="${drawMo}"></span></label>
-      <div class="fine">= ${money(ohWk)} overhead + ${money(drawWk)} salary per week · need <b>${money(needWk)}</b> gross profit a week (${money(needMo)}/month)</div>
+      <label>Overhead<span class="money-in">$<input type="number" id="ohAmt" step="1" min="0" inputmode="decimal" value="${oh.amt}">
+        <select id="ohPer">${["week", "month"].map((p) => `<option value="${p}" ${oh.per === p ? "selected" : ""}>per ${p}</option>`).join("")}</select></span></label>
+      <label>Your salary target<span class="money-in">$<input type="number" id="drAmt" step="1" min="0" inputmode="decimal" value="${dr.amt}">
+        <select id="drPer">${["week", "month"].map((p) => `<option value="${p}" ${dr.per === p ? "selected" : ""}>per ${p}</option>`).join("")}</select></span></label>
+      <div class="fine">Per week: ${money(ohWk)} overhead + ${money(drawWk)} salary = need <b>${money(needWk)}</b> gross profit a week (about ${money(needMo)} a month)</div>
     </div>
 
     <div class="kpis">
@@ -61,7 +67,7 @@ export function renderPayroll(view) {
 
     <div class="section-title">${today.toLocaleDateString(undefined, { month: "long" })} so far</div>
     <div class="goal"><div class="goal-bar"><div style="width:${mPct * 100}%"></div></div>
-      <div class="kv"><b>${money(mtd.gp)}</b> gross profit of the <b>${money(needMo)}</b> needed this month (${money(overheadMo)} overhead + ${money(drawMo)} salary) · ${Math.round(mPct * 100)}%</div></div>
+      <div class="kv"><b>${money(mtd.gp)}</b> gross profit of about <b>${money(needMo)}</b> needed this month (${money(overheadMo)} overhead + ${money(drawMo)} salary) · ${Math.round(mPct * 100)}%</div></div>
 
     <div class="section-title">Week by week
       <select id="payRange" style="width:auto;margin-left:8px">${[["12w", "Last 12 weeks"], ["26w", "Last 26 weeks"], ["ytd", "This year"]].map(([v, l]) => `<option value="${v}" ${v === UI.range ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -77,8 +83,10 @@ export function renderPayroll(view) {
     </table></div>
     <p class="fine">Weeks run Monday to Sunday by invoice date. "Can draw" = that week's gross profit minus a week's share of overhead. "Balance" adds up every week's surplus or shortfall minus what you logged as drawn, so a strong week can cover a slow one.${lowCoverage ? " Some weeks include products without a cost yet, so their profit is understated. Add costs on the Products tab." : ""} Card fees, shipping and Mycopop sales aren't counted.</p>`;
 
-  const saveBiz = (field, el) => { let t; el.oninput = () => { clearTimeout(t); t = setTimeout(() => X.S().save("businesses", "fungus-ranch", { [field]: Number(el.value) || 0 }), 600); }; el.onchange = () => X.render(); };
-  saveBiz("overheadMonthly", X.$("#ohMo", view)); saveBiz("drawTargetMonthly", X.$("#drMo", view));
+  const saveNum = (field, el) => { let t; el.oninput = () => { clearTimeout(t); t = setTimeout(() => X.S().save("businesses", "fungus-ranch", { [field]: Number(el.value) || 0 }), 600); }; el.onchange = () => setTimeout(() => X.render(), 700); };
+  const savePer = (field, el) => { el.onchange = async () => { await X.S().save("businesses", "fungus-ranch", { [field]: el.value }); X.render(); }; };
+  saveNum("overheadAmount", X.$("#ohAmt", view)); savePer("overheadPeriod", X.$("#ohPer", view));
+  saveNum("drawAmount", X.$("#drAmt", view)); savePer("drawPeriod", X.$("#drPer", view));
   X.$("#payRange", view).onchange = (e) => { UI.range = e.target.value; X.render(); };
   X.$$(".drew", view).forEach((inp) => {
     let t;
