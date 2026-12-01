@@ -142,9 +142,20 @@ async function newClientFromInvoice(inv, num, maps) {
   return ref.id;
 }
 
+// QuickBooks payment reminders ("Payment overdue", "Reminder: invoice …") are about an invoice we already have.
+const isReminder = (subject) => /overdue|reminder|past due|payment due|friendly reminder/i.test(subject || "");
+
 async function recordSale(inv, msg, maps) {
   const num = String(inv.invoiceNumber || "").trim();
   const existing = num ? await db.collection("sales").where("businessId", "==", BID).where("invoiceNumber", "==", num).limit(1).get() : null;
+  // A reminder (or an email we couldn't read lines from) never rewrites an existing sale: just flag it overdue.
+  if (existing && !existing.empty && (isReminder(msg.subject) || !inv.lines.length)) {
+    const ref = existing.docs[0].ref, prev = existing.docs[0].data();
+    const upd = { lastReminderAt: new Date().toISOString(), reminderCount: (prev.reminderCount || 0) + 1, updatedAt: FieldValue.serverTimestamp() };
+    if (isReminder(msg.subject) && prev.status !== "paid" && prev.status !== "void") upd.status = "overdue";
+    await ref.update(upd);
+    return { type: "reminder", id: ref.id, invoiceNumber: num, note: "existing sale left unchanged; marked overdue" };
+  }
   const saleId = existing?.docs[0]?.id || (num ? `inv-${num}` : `msg-${msg.messageId}`);
   let clientId = maps.clientByName.get(norm(inv.buyer)) || null, newClient = false;
   if (!clientId && inv.buyer && !/fungus ranch/i.test(inv.buyer)) { clientId = await newClientFromInvoice(inv, num, maps); newClient = true; }

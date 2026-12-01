@@ -108,7 +108,8 @@ export function renderDashboard(view) {
   const maxRev = Math.max(1, ...series.map((x) => x.revenue));
 
   // unpaid
-  const open = get("sales").filter((x) => x.status === "open");
+  const open = get("sales").filter((x) => x.status === "open" || x.status === "overdue");
+  const overdueN = open.filter((x) => x.status === "overdue").length;
   const ar = open.reduce((s, x) => s + (x.balance || 0), 0);
   const unmapped = prodRows.filter((r) => !r.mapped);
   const below = prodRows.filter((r) => r.margin != null && r.margin < r.target - 0.0001);
@@ -124,7 +125,7 @@ export function renderDashboard(view) {
       <div class="kpi"><div class="kl">COGS</div><div class="kv2">${k$(s.cogs)}</div><div class="ks">on ${pct(s.coverage)} of sales with a cost</div></div>
       <div class="kpi"><div class="kl">Gross profit</div><div class="kv2">${k$(s.gp)}</div>${prev ? trend(s.gp, prev.gp) : ""}<div class="ks">sales with a cost − COGS</div></div>
       <div class="kpi ${s.margin != null && s.margin < 0.35 ? "warn" : ""}"><div class="kl">Gross margin</div><div class="kv2">${pct(s.margin)}</div><div class="ks">target 35–45%</div></div>
-      <div class="kpi"><div class="kl">Unpaid invoices</div><div class="kv2">${k$(ar)}</div><div class="ks">${open.length} open (all time)</div></div>
+      <div class="kpi"><div class="kl">Unpaid invoices</div><div class="kv2">${k$(ar)}</div><div class="ks">${open.length} open (all time)${overdueN ? ` · <b style="color:var(--bad)">${overdueN} overdue</b>` : ""}</div></div>
     </div>
     ${s.coverage < 0.999 && s.revenue ? `<div class="callout fine">COGS and profit only count sales of products that have a cost on the Products tab (${pct(s.coverage)} of sales in this period). Add costs to the products listed under "Needs a cost" to fill in the rest.</div>` : ""}
 
@@ -217,7 +218,7 @@ export function clientHistoryHtml(clientId) {
   return `<div class="section-title">Order history</div>
     <div class="kv">Lifetime <b>${money(h.total)}</b> · ${h.sales.length} orders · profit ${money(h.gp)} (${pct(h.margin)}) · last order ${fmtDate(h.last)}</div>
     <div class="kv" style="margin:6px 0 10px">Usually orders: ${h.usualItems.slice(0, 5).map((u) => `${esc(u.name)} ×${u.times}`).join(", ")}</div>
-    <div class="orders">${h.sales.slice(0, 25).map((sale) => `<details><summary><span>${fmtDate(sale.date)} · #${esc(sale.invoiceNumber)}</span><span>${money(sale.total)} <span class="pill ${sale.status === "paid" ? "ok" : "warn"}">${sale.status}</span></span></summary>
+    <div class="orders">${h.sales.slice(0, 25).map((sale) => `<details><summary><span>${fmtDate(sale.date)} · #${esc(sale.invoiceNumber)}</span><span>${money(sale.total)} <span class="pill ${sale.status === "paid" ? "ok" : sale.status === "overdue" ? "bad" : "warn"}">${sale.status}</span></span></summary>
       ${(h.bySale.get(sale.id) || []).map((l) => `<div class="ol"><span>${esc(l.product?.name || l.itemName)}${l.quantity != null ? ` · ${+l.quantity.toFixed(2)} ${esc(l.product?.sellUnit || "")}` : ""}${l.unitPrice != null ? ` @ ${money(l.unitPrice)}` : ""}</span><span>${money(l.lineTotal)}</span></div>`).join("")}
     </details>`).join("")}</div>
     ${h.sales.length > 25 ? `<p class="fine">Showing the latest 25 of ${h.sales.length}.</p>` : ""}
