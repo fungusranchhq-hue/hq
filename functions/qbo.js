@@ -56,6 +56,11 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
     if (a.accessToken && a.accessExpires > Date.now() + 120e3) return a;
     refreshing ||= (async () => {
       try { const j = await tokenCall({ grant_type: "refresh_token", refresh_token: a.refreshToken }); await saveTokens(j); }
+      catch (e) {
+        // Refresh token expired or the connection was removed in QuickBooks: show "Connect QuickBooks" again.
+        if (/invalid_grant|invalid_client|revoked|expired/i.test(e.message)) await setStatus({ connected: false, lastError: "QuickBooks connection expired or was removed. Press Connect QuickBooks to reconnect." });
+        throw e;
+      }
       finally { setTimeout(() => (refreshing = null), 0); }
     })();
     await refreshing;
