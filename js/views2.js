@@ -560,7 +560,7 @@ export function emailHtml(pl, biz = {}, unsubUrl = "#") {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="margin:0;background:#f2f2f2">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#f2f2f2"><tr><td align="center" style="padding:16px 8px">
   <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#fff">
-    <tr><td align="center" style="background:#111;padding:22px;border-bottom:4px solid #c8102e"><img src="${PUBLIC_BASE}assets/logo-light.png" width="220" alt="Fungus Ranch" style="display:block;width:220px;max-width:70%;height:auto"></td></tr>
+    <tr><td align="center" style="background:#111;padding:0;border-bottom:4px solid #c8102e"><img src="${PUBLIC_BASE}assets/email-header.png" width="600" alt="Fungus Ranch" style="display:block;width:100%;max-width:600px;height:auto;border:0"></td></tr>
     <tr><td style="padding:22px 24px 4px;font:700 22px Arial,sans-serif;color:#111">This week's pick list</td></tr>
     <tr><td style="padding:0 24px;font:400 14px Arial,sans-serif;color:#c8102e">Order by Thursday ${fmtShort(pl.cutoff)} · Delivery Wednesday ${fmtShort(pl.deliveryDate)}</td></tr>
     ${pl.intro ? `<tr><td style="padding:14px 24px 0;font:400 16px/1.5 Arial,sans-serif;color:#333">${e(pl.intro).replace(/\n/g, "<br>")}</td></tr>` : ""}
