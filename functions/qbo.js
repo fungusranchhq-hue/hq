@@ -1,5 +1,6 @@
 // QuickBooks Online → cash flow (read-only).
-// Pulls only what the Cash tab needs: invoice status/balance and customer payments. Never writes to QuickBooks.
+// Pulls only what the Cash tab needs: invoices + customer payments (cash in), bills + bill payments (cash out).
+// Never writes to QuickBooks.
 //
 // One HTTP function `frQbo`, routed by path:
 //   POST /connect     staff → returns the Intuit sign-in URL
@@ -9,7 +10,7 @@
 //   POST /disconnect  staff → revokes the connection
 //
 // Tokens live in qbAuth/<BID>, a collection the app's security rules never expose.
-// Synced data: qbInvoices/<QB Id>, qbPayments/<QB Id> (read-only to staff), status on businesses/<BID>.qb.
+// Synced data: qbInvoices, qbPayments, qbBills, qbBillPayments (doc id = QB Id; read-only to staff), status on businesses/<BID>.qb.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 const AUTH_URL = "https://appcenter.intuit.com/connect/oauth2";
@@ -100,6 +101,30 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
     };
   }
 
+  function billDoc(x) {
+    const total = r2(x.TotalAmt), balance = r2(x.Balance);
+    return {
+      businessId: BID, qbId: String(x.Id), num: x.DocNumber || "", date: x.TxnDate || null, due: x.DueDate || x.TxnDate || null,
+      vendor: x.VendorRef?.name || "", total, balance, status: balance <= 0.004 ? "paid" : balance < total ? "partial" : "open",
+      qbUpdated: x.MetaData?.LastUpdatedTime || null,
+    };
+  }
+  function billPaymentDoc(x) {
+    const applied = [];
+    (x.Line || []).forEach((l) => (l.LinkedTxn || []).forEach((t) => { if (t.TxnType === "Bill") applied.push({ billId: String(t.TxnId), amount: r2(l.Amount) }); }));
+    return {
+      businessId: BID, qbId: String(x.Id), date: x.TxnDate || null, amount: r2(x.TotalAmt), vendor: x.VendorRef?.name || "",
+      payType: x.PayType || null, checkNum: x.DocNumber || "", applied, qbUpdated: x.MetaData?.LastUpdatedTime || null,
+    };
+  }
+  // doc: true = keep a tombstone when deleted (documents with balances); false = just remove.
+  const ENTITIES = [
+    { qb: "Invoice", coll: "qbInvoices", shape: invoiceDoc, doc: true },
+    { qb: "Payment", coll: "qbPayments", shape: paymentDoc, doc: false },
+    { qb: "Bill", coll: "qbBills", shape: billDoc, doc: true },
+    { qb: "BillPayment", coll: "qbBillPayments", shape: billPaymentDoc, doc: false },
+  ];
+
   async function commitAll(ops) {
     for (let i = 0; i < ops.length; i += 400) {
       const b = db.batch();
@@ -125,29 +150,35 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
       // Change Data Capture only looks back 30 days; anything older (or a first run) gets a full pull.
       const full = mode === "full" || !last || started - last > 25 * 864e5;
       const { clientByName } = await loadMaps();
-      let invoices = [], payments = [], deletedInv = [], deletedPay = [];
+      // Cash in: invoices + customer payments. Cash out: supplier bills + bill payments.
+      const got = Object.fromEntries(ENTITIES.map((e) => [e.qb, { live: [], deleted: [] }]));
       if (full) {
-        [invoices, payments] = await Promise.all([queryAll("Invoice", `TxnDate >= '${HISTORY_FROM}'`), queryAll("Payment", `TxnDate >= '${HISTORY_FROM}'`)]);
+        const rows = await Promise.all(ENTITIES.map((e) => queryAll(e.qb, `TxnDate >= '${HISTORY_FROM}'`)));
+        ENTITIES.forEach((e, i) => (got[e.qb].live = rows[i]));
       } else {
         const since = new Date(last.getTime() - 5 * 60e3).toISOString();
-        const j = await qbGet(`cdc?entities=Invoice,Payment&changedSince=${encodeURIComponent(since)}`);
-        for (const qr of j.CDCResponse?.[0]?.QueryResponse || []) {
-          for (const x of qr.Invoice || []) (x.status === "Deleted" ? deletedInv : invoices).push(x);
-          for (const x of qr.Payment || []) (x.status === "Deleted" ? deletedPay : payments).push(x);
-        }
+        const j = await qbGet(`cdc?entities=${ENTITIES.map((e) => e.qb).join(",")}&changedSince=${encodeURIComponent(since)}`);
+        for (const qr of j.CDCResponse?.[0]?.QueryResponse || [])
+          for (const e of ENTITIES) for (const x of qr[e.qb] || []) got[e.qb][x.status === "Deleted" ? "deleted" : "live"].push(x);
       }
       const ops = [];
-      const invDocs = invoices.map((x) => invoiceDoc(x, clientByName));
-      invDocs.forEach((d) => ops.push(["set", db.collection("qbInvoices").doc(d.qbId), { ...d, deleted: false }]));
-      payments.forEach((x) => { const d = paymentDoc(x, clientByName); ops.push(["set", db.collection("qbPayments").doc(d.qbId), d]); });
-      deletedInv.forEach((x) => ops.push(["set", db.collection("qbInvoices").doc(String(x.Id)), { businessId: BID, qbId: String(x.Id), deleted: true, status: "void", balance: 0 }]));
-      deletedPay.forEach((x) => ops.push(["del", db.collection("qbPayments").doc(String(x.Id))]));
-      if (full) { // anything QuickBooks no longer has was deleted there
-        const seenI = new Set(invDocs.map((d) => d.qbId)), seenP = new Set(payments.map((x) => String(x.Id)));
-        const [oi, op] = await Promise.all(["qbInvoices", "qbPayments"].map((c) => db.collection(c).where("businessId", "==", BID).get()));
-        oi.docs.forEach((d) => { if (!seenI.has(d.id) && !d.get("deleted")) ops.push(["set", d.ref, { deleted: true, status: "void", balance: 0 }]); });
-        op.docs.forEach((d) => { if (!seenP.has(d.id)) ops.push(["del", d.ref]); });
+      const docsOf = {};
+      for (const e of ENTITIES) {
+        const coll = db.collection(e.coll);
+        docsOf[e.qb] = got[e.qb].live.map((x) => e.shape(x, clientByName));
+        docsOf[e.qb].forEach((d) => ops.push(["set", coll.doc(d.qbId), e.doc ? { ...d, deleted: false } : d]));
+        got[e.qb].deleted.forEach((x) => ops.push(e.doc ? ["set", coll.doc(String(x.Id)), { businessId: BID, qbId: String(x.Id), deleted: true, status: "void", balance: 0 }] : ["del", coll.doc(String(x.Id))]));
+        if (full) { // anything QuickBooks no longer has was deleted there
+          const seen = new Set(docsOf[e.qb].map((d) => d.qbId));
+          (await coll.where("businessId", "==", BID).get()).docs.forEach((d) => {
+            if (seen.has(d.id)) return;
+            if (e.doc) { if (!d.get("deleted")) ops.push(["set", d.ref, { deleted: true, status: "void", balance: 0 }]); }
+            else ops.push(["del", d.ref]);
+          });
+        }
       }
+      const invoices = got.Invoice.live, invDocs = docsOf.Invoice, deletedInv = got.Invoice.deleted;
+      const counts = Object.fromEntries(ENTITIES.map((e) => [e.coll, got[e.qb].live.length + got[e.qb].deleted.length]));
 
       // Sale status: changed invoices, plus open sales that have passed their due date since the last run.
       const today = started.toISOString().slice(0, 10);
@@ -168,9 +199,8 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
       sales.docs.forEach((d) => { if (!touched.has(d.id) && d.get("status") === "open" && d.get("dueDate") && d.get("dueDate") < today) ops.push(["upd", d.ref, { status: "overdue" }]); });
 
       await commitAll(ops);
-      await setStatus({ connected: true, lastSyncAt: started.toISOString(), lastSyncKind: full ? "full" : "changes",
-        lastSyncCounts: { invoices: invoices.length, payments: payments.length, deleted: deletedInv.length + deletedPay.length }, lastError: null });
-      return { full, invoices: invoices.length, payments: payments.length, deleted: deletedInv.length + deletedPay.length };
+      await setStatus({ connected: true, lastSyncAt: started.toISOString(), lastSyncKind: full ? "full" : "changes", lastSyncCounts: counts, lastError: null });
+      return { full, ...counts };
     })();
     try { return await syncing; }
     catch (e) { await setStatus({ lastError: String(e.message || e), lastErrorAt: new Date().toISOString() }).catch(() => {}); throw e; }
@@ -200,9 +230,9 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
         try { company = (await qbGet(`companyinfo/${realmId}`)).CompanyInfo?.CompanyName || ""; } catch {}
         await setStatus({ connected: true, company, connectedAt: new Date().toISOString(), connectedBy: st.get("by"), lastSyncAt: null, lastError: null });
         let note = "";
-        try { const r = await sync("full"); note = `Pulled ${r.invoices} invoices and ${r.payments} payments.`; }
+        try { const r = await sync("full"); note = `Pulled ${r.qbInvoices} invoices, ${r.qbPayments} payments, ${r.qbBills} bills and ${r.qbBillPayments} bill payments.`; }
         catch (e) { note = `The first sync hit a problem (${esc(e.message)}). Press Sync now on the Cash tab to retry.`; }
-        return page(res, true, `${company ? `Connected to <b>${esc(company)}</b>. ` : ""}${note} The app only reads invoices and payments; it never changes anything in QuickBooks.`);
+        return page(res, true, `${company ? `Connected to <b>${esc(company)}</b>. ` : ""}${note} The app only reads from QuickBooks; it never changes anything there.`);
       }
 
       // ---------- Intuit change notifications ----------

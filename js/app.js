@@ -105,10 +105,10 @@ async function guarded(btn, fn) {
     $("#signOut").hidden = S.demo; $("#signOut").textContent = "Sign out";
     const ctx = { $, $$, esc, norm, money, pct, get, S: () => S, me: () => ME, toast, openSheet, closeSheet, ask, render, CATEGORIES, guarded, addAlias, idToken: () => S.idToken?.(), valueAt, recordChange, syncCurrent, recipients, welcomeCall };
     initViews2(ctx); initViews3(ctx); initViews4(ctx); initViews5(ctx);
-    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory", "pickListSends", "ownerDraws", "qbInvoices", "qbPayments"].forEach((c) => S.watch(c));
+    ["products", "productAliases", "suppliers", "clients", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "priceHistory", "pickListSends", "ownerDraws", "qbInvoices", "qbPayments", "qbBills", "qbBillPayments", "deposits"].forEach((c) => S.watch(c));
     S.watch("inbox", [["status", "in", ["review", "error"]]]);
     S.watch("optInRequests", [["status", "==", "new"]]);
-    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory", "pickListSends", "ownerDraws", "qbInvoices", "qbPayments"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
+    ["products", "productAliases", "suppliers", "clients", "optInRequests", "sales", "saleLines", "pickLists", "businesses", "purchases", "purchaseLines", "lots", "inbox", "priceHistory", "pickListSends", "ownerDraws", "qbInvoices", "qbPayments", "qbBills", "qbBillPayments", "deposits"].forEach((c) => subscribe(c, () => { scheduleRender(); updateOffline(); }));
     const apBadge = () => { const n = get("purchases").filter((p) => p.status !== "logged").length + get("inbox").length; const b = $("#apBadge"); b.hidden = !n; b.textContent = n; };
     subscribe("purchases", apBadge); subscribe("inbox", apBadge);
     const clientBadge = () => { const n = get("optInRequests").filter((r) => r.status === "new").length + get("clients").filter((c) => c.needsReview).length; const b = $("#optinBadge"); b.hidden = !n; b.textContent = n; };

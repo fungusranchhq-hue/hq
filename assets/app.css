@@ -242,3 +242,5 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .ag0, .sw.ag0 { background: #bdbdbd; } .ag1, .sw.ag1 { background: #e8a0a9; } .ag2, .sw.ag2 { background: #d4485c; } .ag3, .sw.ag3 { background: #8b0a1f; }
 .b.inv { background: #d9d9d9; } .b.col { background: var(--gold); left: 22%; right: 22%; }
 .sw.inv { background: #d9d9d9; } .sw.col { background: var(--gold); }
+.b.out { background: #111; left: 40%; right: 40%; } .sw.out { background: #111; }
+.b.col { left: 12%; right: 52%; } .b.out { left: 52%; right: 12%; }

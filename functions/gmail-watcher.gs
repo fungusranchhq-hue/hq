@@ -46,14 +46,15 @@ function poll() {
   if (!url || !secret) throw new Error("Set HQ_URL and HQ_SECRET in Script properties first");
   const done = label_(LABEL), failed = label_(ERROR_LABEL);
   // Threads that failed get HQ/error and are skipped; remove that label in Gmail to retry one.
-  const threads = GmailApp.search(`(has:attachment OR from:intuit.com OR subject:(invoice from fungus ranch)) -label:HQ-processed -label:HQ-error newer_than:30d`, 0, 25);
+  const threads = GmailApp.search(`(has:attachment OR from:intuit.com OR subject:(invoice from fungus ranch) OR subject:deposit) -label:HQ-processed -label:HQ-error newer_than:30d`, 0, 25);
   threads.forEach((thread) => {
     let ok = true;
     thread.getMessages().forEach((m) => {
       const atts = m.getAttachments({ includeInlineImages: false })
         .filter((a) => /pdf|image\//i.test(a.getContentType()) && a.getSize() < 15 * 1024 * 1024);
       const qb = /intuit\.com|quickbooks/i.test(m.getFrom()) || /invoice\s*#?\s*\d+\s+from fungus ranch/i.test(m.getSubject());
-      if (!atts.length && !qb) return; // QuickBooks copies are read from the email text if no PDF is attached
+      const deposit = /deposit/i.test(m.getSubject());
+      if (!atts.length && !qb && !deposit) return; // QuickBooks copies and bank deposit alerts are read from the email text
       const payload = {
         messageId: m.getId(), threadId: thread.getId(), from: m.getFrom(), subject: m.getSubject(),
         date: m.getDate().toISOString(), bodyText: m.getPlainBody().slice(0, 4000),

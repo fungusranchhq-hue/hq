@@ -33,7 +33,7 @@ service cloud.firestore {
     function bizColl(c) {
       return c in ['products','productAliases','suppliers','purchases','purchaseLines',
                    'lots','movements','preserveProjects','clients','sales','saleLines',
-                   'pickLists','orders','auditLog','inbox','priceHistory','pickListSends','ownerDraws'];
+                   'pickLists','orders','auditLog','inbox','priceHistory','pickListSends','ownerDraws','deposits'];
     }
     match /{coll}/{docId} {
       allow read, delete: if bizColl(coll) && ownsExisting();
@@ -44,6 +44,8 @@ service cloud.firestore {
     // QuickBooks cash-flow copies: written only by the sync function, read-only to staff.
     match /qbInvoices/{id} { allow read: if ownsExisting(); allow write: if false; }
     match /qbPayments/{id} { allow read: if ownsExisting(); allow write: if false; }
+    match /qbBills/{id} { allow read: if ownsExisting(); allow write: if false; }
+    match /qbBillPayments/{id} { allow read: if ownsExisting(); allow write: if false; }
 
     // Published pick list pages: anyone can read; staff of the business write.
     match /publicPickLists/{week} {

@@ -80,6 +80,55 @@ async function readInvoice(att, hint) {
   return readContent([source], hint);
 }
 
+// ---- Bank deposits (checks deposited at the bank, emailed or forwarded to the HQ inbox) ----
+const DEPOSIT_TOOL = {
+  name: "record_deposit",
+  description: "Record the bank deposit described in this email / attachment. Call exactly once.",
+  strict: true,
+  input_schema: {
+    type: "object", additionalProperties: false,
+    required: ["isDeposit", "date", "total", "account", "items"],
+    properties: {
+      isDeposit: { type: "boolean", description: "true only if this is money deposited INTO a Fungus Ranch bank account (deposit receipt, deposit alert, mobile check deposit confirmation, check image). false for withdrawals, bills, statements, marketing." },
+      date: { type: "string", description: "Deposit date YYYY-MM-DD, or empty string" },
+      total: { type: ["number", "null"], description: "Total deposited in dollars" },
+      account: { type: "string", description: "Bank and/or last 4 digits of the account if shown, else empty string" },
+      items: { type: "array", description: "Each check or item in the deposit, if listed. Empty array if not itemized.",
+        items: { type: "object", additionalProperties: false, required: ["payer", "checkNumber", "amount"],
+          properties: { payer: { type: "string", description: "Who the check is from, or empty string" }, checkNumber: { type: "string" }, amount: { type: ["number", "null"] } } } },
+    },
+  },
+};
+const looksLikeDeposit = (msg) => /deposit/i.test(`${msg.subject || ""} ${(msg.bodyText || "").slice(0, 2000)}`);
+function blocksFor(att) {
+  const isPdf = /pdf/i.test(att.mimeType) || /\.pdf$/i.test(att.filename || "");
+  return isPdf ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: att.data } }
+               : { type: "image", source: { type: "base64", media_type: att.mimeType || "image/jpeg", data: att.data } };
+}
+async function readDeposit(msg) {
+  const atts = (msg.attachments || []).filter((a) => /pdf|image\//i.test(a.mimeType || "") && !(/image\//i.test(a.mimeType || "") && (a.data || "").length * 0.75 < 20000));
+  const res = await anthropic.beta.messages.create({
+    model: "claude-opus-5-5", max_tokens: 4000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default", output_config: { effort: "low" },
+    system: "You log bank deposits for Fungus Ranch LLC. Copy amounts, dates, payers and check numbers exactly as shown; never invent items. Use the record_deposit tool.",
+    tools: [DEPOSIT_TOOL], tool_choice: { type: "auto" },
+    messages: [{ role: "user", content: [...atts.map(blocksFor), { type: "text", text: `From ${msg.from}; subject "${msg.subject}"\nEmail text:\n${(msg.bodyText || "").slice(0, 4000)}\n\nRecord this deposit with record_deposit.` }] }],
+  });
+  if (res.stop_reason === "refusal") throw new Error("Claude declined to read this deposit");
+  const call = res.content.find((b) => b.type === "tool_use" && b.name === "record_deposit");
+  if (!call) throw new Error("No deposit data returned");
+  return call.input;
+}
+async function recordDeposit(dep, msg) {
+  const id = `dep-${String(msg.messageId).replace(/[^\w-]/g, "_")}`;
+  await db.collection("deposits").doc(id).set({
+    businessId: BID, date: dep.date || msg.date?.slice(0, 10) || null, total: dep.total ?? null, account: dep.account || "",
+    items: (dep.items || []).map((i) => ({ payer: i.payer || "", checkNumber: i.checkNumber || "", amount: i.amount ?? null })),
+    source: msg.via === "app" ? "scan" : "email", from: msg.from || "", subject: msg.subject || "", gmailThreadId: msg.threadId || null,
+    loggedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  return { type: "deposit", id, total: dep.total, items: (dep.items || []).length };
+}
+
 async function readContent(blocks, hint) {
   const res = await anthropic.beta.messages.create({
     model: "claude-opus-5-5",
@@ -236,6 +285,17 @@ functions.http("frIngestInvoice", async (req, res) => {
   const route = isQuickBooks(msg.from, msg.subject) ? "sale" : supplier ? "purchase" : isStaff ? "forward" : "review";
   const base = { businessId: BID, from: msg.from || "", fromEmail, subject: msg.subject || "", date: msg.date || null,
                  gmailThreadId: msg.threadId || null, route, receivedAt: FieldValue.serverTimestamp() };
+  // Bank deposit (forwarded or straight from the bank): log it instead of reading it as an invoice.
+  if (route !== "sale" && !supplier && looksLikeDeposit(msg)) {
+    try {
+      const dep = await readDeposit(msg);
+      if (dep.isDeposit && dep.total) {
+        const r = await recordDeposit(dep, msg);
+        await logRef.set({ ...base, route: "deposit", status: "done", results: [r] }, { merge: true });
+        return res.json({ ok: true, route: "deposit", results: [r] });
+      }
+    } catch (e) { console.warn("deposit read", e.message); }
+  }
   if (route === "review") {
     await logRef.set({ ...base, status: "review", note: "Sender is not QuickBooks or a known supplier. Add their address to a supplier to file it automatically.",
                        attachments: (msg.attachments || []).map((a) => a.filename) }, { merge: true });
