@@ -41,6 +41,10 @@ service cloud.firestore {
       allow update: if bizColl(coll) && ownsExisting() && ownsIncoming();
     }
 
+    // QuickBooks cash-flow copies: written only by the sync function, read-only to staff.
+    match /qbInvoices/{id} { allow read: if ownsExisting(); allow write: if false; }
+    match /qbPayments/{id} { allow read: if ownsExisting(); allow write: if false; }
+
     // Published pick list pages: anyone can read; staff of the business write.
     match /publicPickLists/{week} {
       allow read: if true;

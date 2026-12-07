@@ -108,7 +108,11 @@ export function renderDashboard(view) {
   const maxRev = Math.max(1, ...series.map((x) => x.revenue));
 
   // unpaid
-  const open = get("sales").filter((x) => x.status === "open" || x.status === "overdue");
+  // Once QuickBooks is synced, unpaid comes from its live balances; before that, from imported sale status.
+  const todayS = iso(t);
+  const open = get("qbInvoices").length
+    ? get("qbInvoices").filter((i) => !i.deleted && i.status !== "void" && i.balance > 0.004).map((i) => ({ balance: i.balance, status: i.due && i.due < todayS ? "overdue" : "open" }))
+    : get("sales").filter((x) => x.status === "open" || x.status === "overdue");
   const overdueN = open.filter((x) => x.status === "overdue").length;
   const ar = open.reduce((s, x) => s + (x.balance || 0), 0);
   const unmapped = prodRows.filter((r) => !r.mapped);

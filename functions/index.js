@@ -10,6 +10,7 @@ import { initializeApp } from "firebase-admin/app";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
 import { randomBytes } from "node:crypto";
+import { registerQbo } from "./qbo.js";
 
 const BID = "fungus-ranch";
 const adminApp = initializeApp();
@@ -474,3 +475,6 @@ functions.http("frTwilioInbound", async (req, res) => {
     return twiml("");
   } catch (e) { console.error(e); return twiml(""); }
 });
+
+// QuickBooks cash-flow sync (read-only): see qbo.js.
+registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps, norm, FieldValue });
