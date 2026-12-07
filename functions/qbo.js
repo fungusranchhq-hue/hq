@@ -66,7 +66,12 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
     const r = await fetch(`${apiBase()}/v3/company/${a.realmId}/${path}${path.includes("?") ? "&" : "?"}minorversion=${MINOR}`,
       { headers: { Authorization: `Bearer ${a.accessToken}`, Accept: "application/json" } });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(`QuickBooks ${r.status}: ${j.Fault?.Error?.[0]?.Detail || j.Fault?.Error?.[0]?.Message || "request failed"}`);
+    if (!r.ok) {
+      // Intuit support traces problems by intuit_tid; log it with every failed call.
+      console.error("QBO error", r.status, "intuit_tid", r.headers.get("intuit_tid"), JSON.stringify(j.Fault || j).slice(0, 500));
+      if (r.status === 429) throw new Error("QuickBooks is busy (rate limit). The next sync will catch up.");
+      throw new Error(`QuickBooks ${r.status}: ${j.Fault?.Error?.[0]?.Detail || j.Fault?.Error?.[0]?.Message || "request failed"} (intuit_tid ${r.headers.get("intuit_tid") || "n/a"})`);
+    }
     return j;
   }
   async function queryAll(entity, where) {
