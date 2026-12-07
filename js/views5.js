@@ -28,7 +28,7 @@ export function cashModel() {
   const openAt = (inv, day) => Math.max(0, inv.total - (paidBy.get(inv.qbId) || []).filter((x) => x.date <= day).reduce((t, x) => t + x.amount, 0));
   const bills = get("qbBills").filter((b) => !b.deleted && b.status !== "void" && b.date);
   const billPayments = get("qbBillPayments").filter((p) => p.date);
-  const deposits = get("deposits").filter((d) => d.date && d.total).sort((a, b) => b.date.localeCompare(a.date));
+  const deposits = get("deposits").filter((d) => d.date && d.total && d.status !== "rejected").sort((a, b) => b.date.localeCompare(a.date));
   return { invoices, payments, openAt, bills, billPayments, deposits };
 }
 
@@ -83,6 +83,8 @@ export function renderCash(view) {
     return { ...d, parts, matched: parts.every((x) => x.match) };
   });
   const unmatchedDep = depRows.filter((d) => !d.matched);
+  const depWeek = deposits.filter((d) => d.date >= iso(thisMon));
+  const depIn = sum(depWeek.filter((d) => d.status !== "pending"), (d) => d.total), depPending = sum(deposits.filter((d) => d.status === "pending"), (d) => d.total);
   const aging = [["Not due yet", (d) => d === 0], ["1–30 days late", (d) => d >= 1 && d <= 30], ["31–60 days late", (d) => d >= 31 && d <= 60], ["61+ days late", (d) => d > 60]]
     .map(([label, f], k) => ({ label, k, amt: sum(open.filter((i) => f(lateDays(i))), (i) => i.balance) }));
 
@@ -114,6 +116,7 @@ export function renderCash(view) {
   view.innerHTML = `${head}
     <div class="kpis">
       <div class="kpi"><div class="kl">Collected this week</div><div class="kv2">${k$(cThis)}</div><div class="ks">last week ${k$(cLast)}</div></div>
+      ${deposits.length ? `<div class="kpi"><div class="kl">Bank deposits this week</div><div class="kv2">${k$(depIn)}</div><div class="ks">${depPending ? `<b style="color:var(--warn)">${k$(depPending)} pending</b>` : "nothing pending"}</div></div>` : ""}
       <div class="kpi"><div class="kl">Paid out this week</div><div class="kv2">${k$(pThis)}</div><div class="ks">last week ${k$(pLast)}</div></div>
       <div class="kpi"><div class="kl">Net cash this month</div><div class="kv2" style="${cMonth - pMonth < 0 ? "color:var(--bad)" : ""}">${cMonth - pMonth < 0 ? "−" + k$(pMonth - cMonth) : k$(cMonth - pMonth)}</div><div class="ks">in ${k$(cMonth)} · out ${k$(pMonth)}</div></div>
       <div class="kpi"><div class="kl">Still owed to you</div><div class="kv2">${k$(openAmt)}</div><div class="ks">${open.length} open invoice${open.length === 1 ? "" : "s"}</div></div>
@@ -159,11 +162,11 @@ export function renderCash(view) {
     ${depRows.length ? `<div class="section-title">Bank deposits ${unmatchedDep.length ? `<span class="pill warn">${unmatchedDep.length} not in QuickBooks yet</span>` : ""}</div>
     <div class="tbl"><table>
       <tr><th>Deposited</th><th class="n">Amount</th><th>Checks</th><th>QuickBooks</th></tr>
-      ${depRows.map((d) => `<tr class="${d.matched ? "" : "lowm"}"><td>${fmt(d.date)}${d.account ? `<div class="fine">${esc(d.account)}</div>` : ""}</td><td class="n">${money(d.total)}</td>
+      ${depRows.map((d) => `<tr class="${d.matched ? "" : "lowm"}"><td>${fmt(d.date)} ${d.status === "pending" ? '<span class="pill warn">pending</span>' : d.status === "approved" ? '<span class="pill ok">approved</span>' : ""}${d.account ? `<div class="fine">${esc(d.account)}</div>` : ""}</td><td class="n">${money(d.total)}</td>
         <td class="fine">${d.items?.length ? d.items.map((i) => esc([i.payer, i.checkNumber && "#" + i.checkNumber, i.amount != null && money(i.amount)].filter(Boolean).join(" "))).join("<br>") : "—"}</td>
         <td>${d.matched ? '<span class="pill ok">recorded</span>' : '<span class="pill warn">not recorded</span>'}${d.parts.some((x) => x.match) && !d.matched ? `<div class="fine">${d.parts.filter((x) => x.match).length} of ${d.parts.length} checks found</div>` : ""}</td></tr>`).join("")}
     </table></div>
-    <p class="fine">Deposits come from bank emails sent or forwarded to the HQ inbox. "Recorded" means QuickBooks has a customer payment for the same amount within the 3 weeks before the deposit. "Not recorded" usually means the check still needs to be received against its invoice in QuickBooks.</p>` : ""}
+    <p class="fine">Deposits come from Pinnacle Bank emails forwarded to the HQ inbox; a "pending" deposit turns "approved" when the bank's next email arrives. "Recorded" means QuickBooks has a customer payment for the same amount within the 3 weeks before the deposit. "Not recorded" usually means the check still needs to be received against its invoice in QuickBooks.</p>` : ""}
 
     <p class="fine" style="margin-top:14px">From QuickBooks: invoices by invoice date, cash by the date each payment was received. "Net" is collected minus invoiced: negative means you billed more than came in that week (normal when clients pay on terms). "Still owed" is what was unpaid at the end of that week. "Paid out" is bills paid through QuickBooks (bill payments); card swipes and expenses entered elsewhere aren't included.</p>`;
   wire(view, qb);

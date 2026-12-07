@@ -87,9 +87,11 @@ const DEPOSIT_TOOL = {
   strict: true,
   input_schema: {
     type: "object", additionalProperties: false,
-    required: ["isDeposit", "date", "total", "account", "items"],
+    required: ["isDeposit", "status", "reference", "date", "total", "account", "items"],
     properties: {
       isDeposit: { type: "boolean", description: "true only if this is money deposited INTO a Fungus Ranch bank account (deposit receipt, deposit alert, mobile check deposit confirmation, check image). false for withdrawals, bills, statements, marketing." },
+      status: { type: "string", enum: ["pending", "approved", "rejected", "unknown"], description: "pending = received/under review/on hold; approved = accepted/approved/completed/posted/available; rejected = rejected/returned/declined" },
+      reference: { type: "string", description: "Deposit confirmation / reference / transaction number if shown, else empty string" },
       date: { type: "string", description: "Deposit date YYYY-MM-DD, or empty string" },
       total: { type: ["number", "null"], description: "Total deposited in dollars" },
       account: { type: "string", description: "Bank and/or last 4 digits of the account if shown, else empty string" },
@@ -99,7 +101,8 @@ const DEPOSIT_TOOL = {
     },
   },
 };
-const looksLikeDeposit = (msg) => /deposit/i.test(`${msg.subject || ""} ${(msg.bodyText || "").slice(0, 2000)}`);
+// Pinnacle Bank (pnfp.com) deposit alerts, usually forwarded from a company address: "Your deposit is pending / approved".
+const looksLikeDeposit = (msg) => /deposit/i.test(`${msg.subject || ""} ${(msg.bodyText || "").slice(0, 3000)}`) || /@(\w+\.)?(pnfp|pnp)\.com/i.test(`${msg.from || ""} ${(msg.bodyText || "").slice(0, 3000)}`);
 function blocksFor(att) {
   const isPdf = /pdf/i.test(att.mimeType) || /\.pdf$/i.test(att.filename || "");
   return isPdf ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: att.data } }
@@ -109,7 +112,7 @@ async function readDeposit(msg) {
   const atts = (msg.attachments || []).filter((a) => /pdf|image\//i.test(a.mimeType || "") && !(/image\//i.test(a.mimeType || "") && (a.data || "").length * 0.75 < 20000));
   const res = await anthropic.beta.messages.create({
     model: "claude-opus-5-5", max_tokens: 4000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default", output_config: { effort: "low" },
-    system: "You log bank deposits for Fungus Ranch LLC. Copy amounts, dates, payers and check numbers exactly as shown; never invent items. Use the record_deposit tool.",
+    system: "You log bank deposits for Fungus Ranch LLC (bank: Pinnacle Bank). The email may be forwarded; read the original bank message inside it. Copy amounts, dates, payers, check numbers and reference numbers exactly as shown; never invent items. Use the record_deposit tool.",
     tools: [DEPOSIT_TOOL], tool_choice: { type: "auto" },
     messages: [{ role: "user", content: [...atts.map(blocksFor), { type: "text", text: `From ${msg.from}; subject "${msg.subject}"\nEmail text:\n${(msg.bodyText || "").slice(0, 4000)}\n\nRecord this deposit with record_deposit.` }] }],
   });
@@ -118,15 +121,33 @@ async function readDeposit(msg) {
   if (!call) throw new Error("No deposit data returned");
   return call.input;
 }
+// The bank sends "pending" then "approved" for the same deposit: update one record instead of adding two.
 async function recordDeposit(dep, msg) {
+  const status = dep.status || "unknown";
+  const date = dep.date || msg.date?.slice(0, 10) || null;
+  const items = (dep.items || []).map((i) => ({ payer: i.payer || "", checkNumber: i.checkNumber || "", amount: i.amount ?? null }));
+  const all = await db.collection("deposits").where("businessId", "==", BID).get();
+  const near = (a, b) => a && b && Math.abs(new Date(a) - new Date(b)) <= 10 * 864e5;
+  const same = all.docs.find((d) => (dep.reference && d.get("reference") === dep.reference))
+    || all.docs.find((d) => Math.abs((d.get("total") || 0) - (dep.total || 0)) < 0.01 && near(d.get("date"), date) && d.get("status") !== status && !["approved", "rejected"].includes(d.get("status")));
+  const event = { status, at: msg.date || new Date().toISOString(), subject: msg.subject || "", messageId: msg.messageId };
+  if (same) {
+    const prev = same.data();
+    await same.ref.update({
+      status, statusHistory: [...(prev.statusHistory || []), event], updatedAt: FieldValue.serverTimestamp(),
+      ...(status === "approved" ? { approvedAt: event.at } : {}),
+      ...(!prev.items?.length && items.length ? { items } : {}), ...(!prev.reference && dep.reference ? { reference: dep.reference } : {}),
+    });
+    return { type: "deposit", id: same.id, total: dep.total, status, updated: true };
+  }
   const id = `dep-${String(msg.messageId).replace(/[^\w-]/g, "_")}`;
   await db.collection("deposits").doc(id).set({
-    businessId: BID, date: dep.date || msg.date?.slice(0, 10) || null, total: dep.total ?? null, account: dep.account || "",
-    items: (dep.items || []).map((i) => ({ payer: i.payer || "", checkNumber: i.checkNumber || "", amount: i.amount ?? null })),
+    businessId: BID, date, total: dep.total ?? null, account: dep.account || "", reference: dep.reference || "", status, statusHistory: [event],
+    ...(status === "approved" ? { approvedAt: event.at } : {}), items,
     source: msg.via === "app" ? "scan" : "email", from: msg.from || "", subject: msg.subject || "", gmailThreadId: msg.threadId || null,
     loggedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
-  return { type: "deposit", id, total: dep.total, items: (dep.items || []).length };
+  return { type: "deposit", id, total: dep.total, status, items: items.length };
 }
 
 async function readContent(blocks, hint) {
