@@ -244,3 +244,4 @@ details.hist { margin: 0 0 16px; } details.hist summary { cursor: pointer; font-
 .sw.inv { background: #d9d9d9; } .sw.col { background: var(--gold); }
 .b.out { background: #111; left: 40%; right: 40%; } .sw.out { background: #111; }
 .b.col { left: 12%; right: 52%; } .b.out { left: 52%; right: 12%; }
+.build a { pointer-events: auto; color: inherit; }
