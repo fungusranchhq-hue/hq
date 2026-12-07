@@ -30,13 +30,24 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
   });
   const configured = () => { const e = env(); return e.id.length > 10 && e.secret.length > 10; };
   const apiBase = () => (env().sandbox ? "https://sandbox-quickbooks.api.intuit.com" : "https://quickbooks.api.intuit.com");
+  // OAuth endpoints come from Intuit's discovery document (cached for a day); the constants are only a fallback.
+  let disc = null, discAt = 0;
+  async function endpoints() {
+    if (disc && Date.now() - discAt < 864e5) return disc;
+    try {
+      const r = await fetch(`https://developer.api.intuit.com/.well-known/${env().sandbox ? "openid_sandbox_configuration" : "openid_configuration"}`);
+      const j = await r.json();
+      if (j.authorization_endpoint && j.token_endpoint) { disc = { auth: j.authorization_endpoint, token: j.token_endpoint, revoke: j.revocation_endpoint || REVOKE_URL }; discAt = Date.now(); return disc; }
+    } catch (e) { console.warn("discovery document", e.message); }
+    return { auth: AUTH_URL, token: TOKEN_URL, revoke: REVOKE_URL };
+  }
   const authRef = db.collection("qbAuth").doc(BID);
   const bizRef = db.collection("businesses").doc(BID);
   const setStatus = (patch) => bizRef.set({ qb: patch }, { merge: true });
 
   async function tokenCall(params) {
     const e = env();
-    const r = await fetch(TOKEN_URL, { method: "POST", headers: {
+    const r = await fetch((await endpoints()).token, { method: "POST", headers: {
       Authorization: "Basic " + Buffer.from(`${e.id}:${e.secret}`).toString("base64"),
       "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: new URLSearchParams(params) });
     const j = await r.json().catch(() => ({}));
@@ -268,7 +279,7 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
         if (!configured()) return res.json({ ok: false, notSetUp: true, error: "The QuickBooks app keys aren't added yet." });
         const state = randomBytes(18).toString("hex");
         await db.collection("qbAuth").doc(`state-${state}`).set({ by: staff, expires: Date.now() + 15 * 60e3 });
-        const url = `${AUTH_URL}?${new URLSearchParams({ client_id: env().id, response_type: "code", scope: SCOPE, redirect_uri: REDIRECT_URI, state })}`;
+        const url = `${(await endpoints()).auth}?${new URLSearchParams({ client_id: env().id, response_type: "code", scope: SCOPE, redirect_uri: REDIRECT_URI, state })}`;
         return res.json({ ok: true, url });
       }
       if (route === "sync") {
@@ -281,7 +292,7 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
         if (!staff) return res.status(403).json({ ok: false, error: "Staff only." });
         const a = (await authRef.get()).data();
         if (a?.refreshToken && configured()) {
-          await fetch(REVOKE_URL, { method: "POST", headers: { Authorization: "Basic " + Buffer.from(`${env().id}:${env().secret}`).toString("base64"),
+          await fetch((await endpoints()).revoke, { method: "POST", headers: { Authorization: "Basic " + Buffer.from(`${env().id}:${env().secret}`).toString("base64"),
             "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ token: a.refreshToken }) }).catch(() => {});
         }
         await authRef.delete();
