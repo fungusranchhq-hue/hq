@@ -21,7 +21,7 @@ function doPost(e) {
   (body.messages || []).forEach((m) => {
     if (MailApp.getRemainingDailyQuota() < 1) { results.push({ to: m.to, ok: false, error: "Gmail daily limit reached" }); return; }
     try {
-      GmailApp.sendEmail(m.to, m.subject, m.text || "", { htmlBody: m.html, name: m.fromName || "Fungus Ranch", replyTo: m.replyTo || undefined });
+      GmailApp.sendEmail(m.to, m.subject, m.text || "", { htmlBody: m.html, name: m.fromName || "Fungus Ranch", replyTo: m.replyTo || undefined, cc: m.cc || undefined });
       results.push({ to: m.to, ok: true });
     } catch (err) { results.push({ to: m.to, ok: false, error: String(err && err.message || err) }); }
   });
