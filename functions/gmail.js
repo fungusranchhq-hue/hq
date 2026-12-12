@@ -2,20 +2,32 @@
 // Send-only permission: it can't read that mailbox. Replies go straight to that address.
 // The HQ inbox and its Apps Script watcher are untouched and keep doing invoices and deposits.
 //
+// BACKUP READER (off until needed): if Google ever cuts the HQ inbox's script, invoices and deposits
+// can be read from a "HQ" label in GMAIL_READER instead (a Gmail filter files them there, skipping the
+// inbox). /poll does what the Apps Script watcher did; it runs only once the reader is connected AND
+// a Cloud Scheduler job calls it. Never run it while the HQ script still polls (double logging).
+//
 // One HTTP function `frGmail`:
-//   GET /connect    opens Google's permission screen for the sending account
-//   GET /callback   Google redirects here; saves the refresh token in gAuth/sender
+//   GET  /connect[?as=reader]   opens Google's permission screen (sender by default)
+//   GET  /callback              Google redirects here; saves the refresh token in gAuth/<sender|reader>
+//   POST /poll                  Cloud Scheduler (X-HQ-Secret): read the HQ label, hand emails to frIngestInvoice
 // (gAuth is never exposed by the app's security rules.)
 import { randomBytes } from "node:crypto";
 
 const FN_URL = "https://us-central1-mycopop-hq.cloudfunctions.net/frGmail";
 const REDIRECT_URI = `${FN_URL}/callback`;
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
-const SCOPES = { sender: "openid email https://www.googleapis.com/auth/gmail.send" };
+const INGEST_URL = "https://us-central1-mycopop-hq.cloudfunctions.net/frIngestInvoice";
+const SCOPES = {
+  sender: "openid email https://www.googleapis.com/auth/gmail.send",
+  reader: "openid email https://www.googleapis.com/auth/gmail.modify",
+};
+const SEARCH = "label:hq -label:hq-processed -label:hq-error newer_than:30d";
+const LABEL = "HQ/processed", ERROR_LABEL = "HQ/error";
 
 const env = () => ({
   id: (process.env.GOOGLE_CLIENT_ID || "").trim(), secret: (process.env.GOOGLE_CLIENT_SECRET || "").trim(),
-  sender: (process.env.GMAIL_SENDER || "").trim().toLowerCase(),
+  sender: (process.env.GMAIL_SENDER || "").trim().toLowerCase(), reader: (process.env.GMAIL_READER || "").trim().toLowerCase(),
 });
 const page = (title, body) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
 <body style="font:17px/1.5 -apple-system,Arial,sans-serif;max-width:520px;margin:60px auto;padding:0 20px;color:#111"><h2>${title}</h2><p>${body}</p></body>`;
@@ -74,14 +86,65 @@ export function createGmail({ db }) {
     return out;
   }
 
+  // ---------- backup reader (same payload and rules as the HQ Apps Script watcher) ----------
+  const header = (msg, name) => (msg.payload?.headers || []).find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
+  function walk(p, acc = []) { if (!p) return acc; acc.push(p); (p.parts || []).forEach((c) => walk(c, acc)); return acc; }
+  function bodyText(msg) {
+    const parts = walk(msg.payload);
+    const plain = parts.find((p) => p.mimeType === "text/plain" && p.body?.data && !p.filename);
+    if (plain) return fromB64url(plain.body.data).toString("utf8");
+    const html = parts.find((p) => p.mimeType === "text/html" && p.body?.data && !p.filename);
+    return html ? fromB64url(html.body.data).toString("utf8").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<br\s*\/?>|<\/p>|<\/div>|<\/tr>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim() : "";
+  }
+  async function attachments(msgId, msg) {
+    const out = [];
+    for (const p of walk(msg.payload)) {
+      if (!p.filename || !/pdf|image\//i.test(p.mimeType || "")) continue;
+      const hs = p.headers || [], disp = hs.find((h) => h.name.toLowerCase() === "content-disposition")?.value || "";
+      if (/^\s*inline/i.test(disp) && hs.some((h) => h.name.toLowerCase() === "content-id")) continue; // inline logos, not invoices
+      if ((p.body?.size || 0) >= 15 * 1024 * 1024) continue;
+      const data = p.body?.data || (p.body?.attachmentId ? (await api("reader", `/messages/${msgId}/attachments/${p.body.attachmentId}`)).data : null);
+      if (data) out.push({ filename: p.filename, mimeType: p.mimeType, data: fromB64url(data).toString("base64") });
+    }
+    return out;
+  }
+  async function labelIds() {
+    const { labels = [] } = await api("reader", "/labels");
+    const get = async (name) => labels.find((l) => l.name === name)?.id || (await api("reader", "/labels", { method: "POST", body: JSON.stringify({ name, labelListVisibility: "labelShow", messageListVisibility: "show" }) })).id;
+    return { done: await get(LABEL), failed: await get(ERROR_LABEL) };
+  }
+  async function poll() {
+    const { threads = [] } = await api("reader", `/threads?maxResults=25&q=${encodeURIComponent(SEARCH)}`);
+    if (!threads.length) return { threads: 0 };
+    const labels = await labelIds(), summary = [];
+    for (const t of threads) {
+      const thread = await api("reader", `/threads/${t.id}?format=full`);
+      let ok = true, sent = 0;
+      for (const m of thread.messages || []) {
+        const from = header(m, "From"), subject = header(m, "Subject"), text = bodyText(m);
+        const atts = await attachments(m.id, m);
+        const qb = /intuit\.com|quickbooks/i.test(from) || /invoice\s*#?\s*\d+\s+from fungus ranch/i.test(subject);
+        const deposit = /deposit/i.test(subject) || /pnfp\.com|pinnacle/i.test(`${from} ${text.slice(0, 3000)}`);
+        if (!atts.length && !qb && !deposit) continue;
+        const payload = { messageId: m.id, threadId: t.id, from, subject, date: new Date(Number(m.internalDate)).toISOString(), bodyText: text.slice(0, 4000), attachments: atts };
+        const r = await fetch(INGEST_URL, { method: "POST", headers: { "Content-Type": "application/json", "X-HQ-Secret": process.env.INGEST_SECRET }, body: JSON.stringify(payload) });
+        sent++;
+        if (r.status !== 200) { ok = false; console.warn("ingest", subject, r.status, (await r.text()).slice(0, 300)); }
+      }
+      await api("reader", `/threads/${t.id}/modify`, { method: "POST", body: JSON.stringify({ addLabelIds: [ok ? labels.done : labels.failed] }) });
+      summary.push({ thread: t.id, messages: sent, ok });
+    }
+    return { threads: threads.length, summary };
+  }
+
   // ---------- connect flow ----------
   async function route(req, res) {
     const path = (req.path || "/").replace(/\/+$/, "") || "/";
     const e = env();
     try {
       if (path === "/connect" && req.method === "GET") {
-        const as = "sender";
-        if (!as || !e.id) return res.status(400).send(page("Not set up", "Unknown account type, or Google sign-in isn't configured."));
+        const as = req.query.as === "reader" ? "reader" : "sender";
+        if (!e[as] || !e.id) return res.status(400).send(page("Not set up", "Unknown account type, or Google sign-in isn't configured."));
         const state = randomBytes(18).toString("hex");
         await db.collection("gAuth").doc(`state-${state}`).set({ as, exp: Date.now() + 15 * 60e3 });
         const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -107,7 +170,12 @@ export function createGmail({ db }) {
           return res.status(400).send(page("Permission box unticked", "Google's screen has a checkbox for the Gmail permission. Try again and tick it."));
         await db.collection("gAuth").doc(as).set({ refreshToken: j.refresh_token, email, scope: granted, connected: true, error: null, connectedAt: new Date().toISOString() });
         delete tokens[as];
-        return res.send(page("Connected ✓", `Fungus Ranch HQ can now send pick lists as ${email}. It can't read that mailbox. You can close this tab.`));
+        return res.send(page("Connected ✓", as === "reader" ? `Fungus Ranch HQ can now read the "HQ" folder in ${email}. You can close this tab.` : `Fungus Ranch HQ can now send pick lists as ${email}. It can't read that mailbox. You can close this tab.`));
+      }
+      if (path === "/poll" && req.method === "POST") {
+        if (!process.env.INGEST_SECRET || req.get("x-hq-secret") !== process.env.INGEST_SECRET) return res.status(403).send("forbidden");
+        if (!(await connected("reader"))) return res.json({ ok: true, skipped: "backup reader not connected" });
+        return res.json({ ok: true, ...(await poll()) });
       }
       res.status(404).send("not found");
     } catch (err) { console.error(err); res.status(500).json({ ok: false, error: String(err.message || err) }); }
