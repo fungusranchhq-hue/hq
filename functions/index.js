@@ -11,6 +11,7 @@ import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
 import { randomBytes } from "node:crypto";
 import { registerQbo } from "./qbo.js";
+import { createGmail } from "./gmail.js";
 
 const BID = "fungus-ranch";
 const adminApp = initializeApp();
@@ -367,8 +368,12 @@ const contactsOf = (c) => [{ id: "main", name: c.contactName || "", email: c.ema
 const canGet = (k, ch) => ch === "email" ? ["email", "both"].includes(k.channel) && k.email && k.optIn?.email?.status === "opted-in"
                                          : ["text", "both"].includes(k.channel) && k.mobile && k.optIn?.sms?.status === "opted-in";
 
+// Sending: the owner's Workspace Gmail (via frGmail's saved permission) once it's connected;
+// until then the old Apps Script web app in the HQ Gmail.
+const gmail = createGmail({ db });
 const senderUrl = () => (/^https:\/\/script\.google\.com\//.test(process.env.GMAIL_SENDER_URL || "") ? process.env.GMAIL_SENDER_URL.trim() : null);
 async function gmailSend(messages) {
+  if (await gmail.connected("sender").catch(() => false)) return gmail.send(messages);
   const url = senderUrl();
   if (!url) throw new Error("Email sending isn't connected yet (Gmail web app URL missing).");
   const out = [];
@@ -391,6 +396,7 @@ functions.http("frSendPickList", async (req, res) => {
   const { pickListId, subject, html, text, recipients = [], test = false, quotaOnly = false } = req.body || {};
   try {
     if (quotaOnly) {
+      if (await gmail.connected("sender").catch(() => false)) return res.json({ ok: true, connected: true, remaining: null, from: (process.env.GMAIL_SENDER || "").trim() });
       if (!senderUrl()) return res.json({ ok: true, connected: false });
       const r = await fetch(senderUrl(), { method: "POST", headers: { "Content-Type": "application/json" }, redirect: "follow", body: JSON.stringify({ secret: process.env.INGEST_SECRET, action: "quota" }) });
       const j = await r.json().catch(() => ({}));
@@ -422,7 +428,7 @@ functions.http("frSendPickList", async (req, res) => {
       const to = k.email.toLowerCase();
       if (seen.has(to)) continue; seen.add(to);
       const unsub = `${PUBLIC_BASE}unsubscribe.html?t=${encodeURIComponent(c.orderGuideToken || "")}&c=${encodeURIComponent(k.id)}`;
-      emails.push({ to, subject, html: html.replaceAll("{{UNSUB}}", unsub), text: `${text || ""}\n\nUnsubscribe: ${unsub}`, _log: { ...base, to } });
+      emails.push({ to, subject, html: html.replaceAll("{{UNSUB}}", unsub), text: `${text || ""}\n\nUnsubscribe: ${unsub}`, unsubscribe: unsub, _log: { ...base, to } });
     }
     const results = emails.length ? await gmailSend(emails.map(({ _log, ...m }) => m)) : [];
     emails.forEach((m, i) => log.push({ ...m._log, status: results[i]?.ok ? "sent" : "failed", error: results[i]?.error || null }));
@@ -559,3 +565,4 @@ functions.http("frTwilioInbound", async (req, res) => {
 
 // QuickBooks cash-flow sync (read-only): see qbo.js.
 registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps, norm, FieldValue });
+functions.http("frGmail", (req, res) => gmail.route(req, res));

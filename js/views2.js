@@ -497,7 +497,7 @@ function renderSend(body, pl, biz) {
 
   callSend({ quotaOnly: true }).then((j) => {
     const el = X.$("#sendStatus", body); if (!el) return;
-    el.innerHTML = j.connected ? `✅ Email sending is connected · sends from fungusranchhq@gmail.com${j.remaining != null ? ` · ${j.remaining} emails left today` : ""}`
+    el.innerHTML = j.connected ? `✅ Email sending is connected · sends from ${esc(j.from || "fungusranchhq@gmail.com")}${j.remaining != null ? ` · ${j.remaining} emails left today` : ""}`
       : `⚠️ Email sending isn't connected yet. Finish the Gmail script setup (step 3: deploy it as a web app) and send Claude the link.`;
     el.className = "send-status " + (j.connected ? "ok" : "warn");
   }).catch((e) => { const el = X.$("#sendStatus", body); if (el) { el.textContent = "Couldn't check email sending: " + e.message; el.className = "send-status warn"; } });
