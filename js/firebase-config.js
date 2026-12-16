@@ -15,7 +15,7 @@ export const firebaseConfig = {
   appId: "1:116010213493:web:63275156b48dae364ad83c",
 };
 export const DATABASE_ID = "fungus-ranch";
-export const STORAGE_ENABLED = false; // no Storage bucket in the temporary home: photo uploads are off
+export const STORAGE_ENABLED = true; // photos: bucket mycopop-hq.firebasestorage.app, folder fungus-ranch/ (see storage.rules)
 
 // Every document carries this. Other distributors get their own id later.
 export const BUSINESS_ID = "fungus-ranch";

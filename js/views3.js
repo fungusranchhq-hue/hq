@@ -84,10 +84,10 @@ export function renderPurchases(view) {
       <div class="r"><b>${money(p.total)}</b><div><span class="pill ${p.status === "logged" ? "ok" : "warn"}">${p.status}</span></div></div></div>`;
   };
   view.innerHTML = `
-    <div class="toolbar"><button class="btn" id="scanBtn">📷 Scan invoice</button><span class="count">or forward supplier invoices to fungusranchhq@gmail.com</span></div>
+    <div class="toolbar"><button class="btn" id="scanBtn">📷 Scan invoice</button><span class="count">or forward supplier invoices to orders@fungusranch.com</span></div>
     ${inbox.length ? `<div class="section-title">Inbox needs a look · ${inbox.length}</div><div class="list">${inbox.map((m) => `<div class="row" style="cursor:default"><div class="grow">
       <div class="t">${esc(m.subject || "(no subject)")}</div><div class="s">${esc(m.fromEmail || "")} · ${esc(m.note || m.error || "")}</div></div>
-      <div class="r">${m.gmailThreadId && m.gmailThreadId !== "test" ? `<a class="btn small ghost" target="_blank" href="https://mail.google.com/mail/u/?authuser=fungusranchhq@gmail.com#all/${esc(m.gmailThreadId)}">Open</a> ` : ""}<button class="btn small ghost" data-dismiss="${esc(m.id)}">Dismiss</button></div></div>`).join("")}</div>` : ""}
+      <div class="r">${m.gmailThreadId && m.gmailThreadId !== "test" ? `<a class="btn small ghost" target="_blank" href="https://mail.google.com/mail/u/?authuser=${esc(m.mailbox || "fungusranchhq@gmail.com")}#all/${esc(m.gmailThreadId)}">Open</a> ` : ""}<button class="btn small ghost" data-dismiss="${esc(m.id)}">Dismiss</button></div></div>`).join("")}</div>` : ""}
     <div class="section-title">To review · ${open.length}</div>
     <div class="list">${open.map(row).join("") || `<div class="empty">Nothing waiting. Scan an invoice or forward one to the HQ inbox.</div>`}</div>
     <div class="section-title"><label><input type="checkbox" id="showDone" ${UI.showDone ? "checked" : ""}> Logged · ${done.length}</label></div>
@@ -138,7 +138,7 @@ export function reviewPurchase(pid) {
           <div class="fine pr-hint"></div>
         </div>`).join("")}</div>
       <div id="prSum" class="callout fine"></div>
-      ${p.gmailThreadId ? `<p class="fine"><a target="_blank" href="https://mail.google.com/mail/u/?authuser=fungusranchhq@gmail.com#all/${esc(p.gmailThreadId)}">Open the original email</a></p>` : ""}
+      ${p.gmailThreadId ? `<p class="fine"><a target="_blank" href="https://mail.google.com/mail/u/?authuser=${esc(p.mailbox || "fungusranchhq@gmail.com")}#all/${esc(p.gmailThreadId)}">Open the original email</a></p>` : ""}
       <div class="actions">
         <button type="button" class="btn danger small" id="prDel">Delete</button>
         <div class="right"><button type="button" class="btn ghost" id="prSave">Save for later</button><button class="btn" id="prOk">${logged ? "Update" : "Confirm & add to inventory"}</button></div>

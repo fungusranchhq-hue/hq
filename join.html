@@ -21,7 +21,7 @@
 
 <main class="doc">
   <h1>Get the weekly pick list</h1>
-  <p class="fine" style="margin-top:-4px">Fungus Ranch LLC is a wholesale supplier of fresh truffles, wild and cultivated mushrooms and seasonal specialty foods for restaurants and chefs in Middle Tennessee. 29 Industrial Park Drive, Ste 109, Hendersonville, TN 37075 · <a href="mailto:fungusranchhq@gmail.com">fungusranchhq@gmail.com</a></p>
+  <p class="fine" style="margin-top:-4px">Fungus Ranch LLC is a wholesale supplier of fresh truffles, wild and cultivated mushrooms and seasonal specialty foods for restaurants and chefs in Middle Tennessee. 29 Industrial Park Drive, Ste 109, Hendersonville, TN 37075 · <a href="mailto:orders@fungusranch.com">orders@fungusranch.com</a></p>
   <p>Every Tuesday, Fungus Ranch sends chefs what's in this week: fresh truffles, wild and cultivated mushrooms, and seasonal specialty items, with prices and a link to order. Order by Thursday for the following Wednesday's delivery.</p>
 
   <form id="join" class="form-card" novalidate>
@@ -59,7 +59,7 @@
 
     <div id="formMsg" class="msg" hidden role="status"></div>
     <button class="btn" type="submit" id="submitBtn">Sign me up</button>
-    <p class="fine" style="margin-top:16px">We'll never sell your information or share your mobile number for anyone else's marketing. Questions? Email <a href="mailto:fungusranchhq@gmail.com">fungusranchhq@gmail.com</a>.</p>
+    <p class="fine" style="margin-top:16px">We'll never sell your information or share your mobile number for anyone else's marketing. Questions? Email <a href="mailto:orders@fungusranch.com">orders@fungusranch.com</a>.</p>
   </form>
 
   <div id="done" class="form-card" hidden>
@@ -123,9 +123,9 @@ form.addEventListener("submit", async (e) => {
         `Pick list by: ${channel}`, `Email consent: ${emailConsent ? "yes" : "no"}`, `Text consent: ${smsConsent ? "yes" : "no"}`,
         smsConsent ? `\nConsent I agreed to:\n${consentText}` : "", `\nSigned up: ${new Date().toString()}`,
       ].join("\n");
-      location.href = `mailto:fungusranchhq@gmail.com?subject=${encodeURIComponent("Pick list sign-up: " + business)}&body=${encodeURIComponent(body)}`;
+      location.href = `mailto:orders@fungusranch.com?subject=${encodeURIComponent("Pick list sign-up: " + business)}&body=${encodeURIComponent(body)}`;
       form.hidden = true;
-      $("doneText").textContent = "Your email app should open with your sign-up filled in. Just press send and we'll add you. If nothing opened, email fungusranchhq@gmail.com.";
+      $("doneText").textContent = "Your email app should open with your sign-up filled in. Just press send and we'll add you. If nothing opened, email orders@fungusranch.com.";
       $("done").querySelector("h2").textContent = "Almost done: send the email";
       $("done").hidden = false;
       return;
@@ -156,7 +156,7 @@ form.addEventListener("submit", async (e) => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   } catch (err) {
     console.error(err);
-    show("Something went wrong saving your sign-up. Please try again, or email fungusranchhq@gmail.com.");
+    show("Something went wrong saving your sign-up. Please try again, or email orders@fungusranch.com.");
   } finally {
     btn.disabled = false; btn.textContent = "Sign me up";
   }

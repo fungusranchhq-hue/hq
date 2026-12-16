@@ -1,5 +1,5 @@
 // Fungus Ranch HQ: invoice intake.
-// A Google Apps Script in the fungusranchhq@gmail.com inbox POSTs each new email with PDF/image
+// frGmail reads the orders@fungusranch.com inbox (formerly an Apps Script in fungusranchhq@gmail.com) and POSTs each new email with PDF/image
 // attachments here. Claude reads the invoice; QuickBooks copies become sales (AR), supplier
 // invoices become purchases waiting for review (AP), anything else lands in the inbox review queue.
 //
@@ -145,7 +145,7 @@ async function recordDeposit(dep, msg) {
   await db.collection("deposits").doc(id).set({
     businessId: BID, date, total: dep.total ?? null, account: dep.account || "", reference: dep.reference || "", status, statusHistory: [event],
     ...(status === "approved" ? { approvedAt: event.at } : {}), items,
-    source: msg.via === "app" ? "scan" : "email", from: msg.from || "", subject: msg.subject || "", gmailThreadId: msg.threadId || null,
+    source: msg.via === "app" ? "scan" : "email", from: msg.from || "", subject: msg.subject || "", gmailThreadId: msg.threadId || null, mailbox: msg.mailbox || null,
     loggedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
   return { type: "deposit", id, total: dep.total, status, items: items.length };
@@ -237,7 +237,7 @@ async function recordSale(inv, msg, maps) {
   batch.set(db.collection("sales").doc(saleId), {
     businessId: BID, source: msg.via === "app" ? "scan" : "email", invoiceNumber: num, date: inv.date || msg.date?.slice(0, 10) || null,
     customerName: inv.buyer, clientId, total: inv.total ?? null, status: existing?.docs[0]?.get("status") || "open",
-    gmailThreadId: msg.threadId || null, importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+    gmailThreadId: msg.threadId || null, mailbox: msg.mailbox || null, importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
   let unmatched = 0;
   inv.lines.forEach((l, i) => {
@@ -262,7 +262,7 @@ async function recordPurchase(inv, msg, supplier, maps) {
   old.docs.forEach((d) => batch.delete(d.ref));
   batch.set(db.collection("purchases").doc(pid), {
     businessId: BID, supplierId: supplier.id, supplierName: supplier.name, invoiceNumber: num, date: inv.date || null,
-    total: inv.total ?? null, source: msg.via === "app" ? "scan" : "inbox", status: "needs review", gmailThreadId: msg.threadId || null,
+    total: inv.total ?? null, source: msg.via === "app" ? "scan" : "inbox", status: "needs review", gmailThreadId: msg.threadId || null, mailbox: msg.mailbox || null,
     importedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
   let unmatched = 0;
@@ -303,10 +303,10 @@ functions.http("frIngestInvoice", async (req, res) => {
   const picked = staffEmail && msg.supplierId ? maps.supplierNames.find((x) => x.id === msg.supplierId) : null;
   const supplier = picked || maps.supplierByEmail.get(fromEmail) || null;
   // Staff (or anyone @fungusranch.com) forwarding an invoice: read it and decide from who issued it.
-  const isStaff = maps.staffEmails.has(fromEmail) || /@fungusranch\.com$/.test(fromEmail) || fromEmail === "fungusranchhq@gmail.com";
+  const isStaff = maps.staffEmails.has(fromEmail) || /@fungusranch\.com$/.test(fromEmail) || fromEmail === "fungusranchhq@gmail.com" || fromEmail === "orders@fungusranch.com";
   const route = isQuickBooks(msg.from, msg.subject) ? "sale" : supplier ? "purchase" : isStaff ? "forward" : "review";
   const base = { businessId: BID, from: msg.from || "", fromEmail, subject: msg.subject || "", date: msg.date || null,
-                 gmailThreadId: msg.threadId || null, route, receivedAt: FieldValue.serverTimestamp() };
+                 gmailThreadId: msg.threadId || null, mailbox: msg.mailbox || null, route, receivedAt: FieldValue.serverTimestamp() };
   // Bank deposit (forwarded or straight from the bank): log it instead of reading it as an invoice.
   if (route !== "sale" && !supplier && looksLikeDeposit(msg)) {
     try {
@@ -471,7 +471,7 @@ functions.http("frUnsubscribe", async (req, res) => {
 const FROM_NUMBER = "+15513864870";
 const OWNER_ALERT_SMS = "+12398101839"; // Allen's phone: order replies are forwarded here
 const WELCOME_SMS = "Fungus Ranch: You're signed up for our weekly pick list. Up to 4 msgs/wk. Msg & data rates may apply. Reply HELP for help, STOP to opt out.";
-const HELP_SMS = "Fungus Ranch pick list: email fungusranchhq@gmail.com or text (551) 386-4870. Up to 4 msgs/wk. Msg & data rates may apply. Reply STOP to opt out.";
+const HELP_SMS = "Fungus Ranch pick list: email orders@fungusranch.com or text (551) 386-4870. Up to 4 msgs/wk. Msg & data rates may apply. Reply STOP to opt out.";
 async function twilioSend(to, body, mediaUrl = null) {
   const { TWILIO_ACCOUNT_SID: ac, TWILIO_API_KEY: key, TWILIO_API_SECRET: sec } = process.env;
   if (!/^AC/.test(ac || "") || !/^SK/.test(key || "") || !sec) throw new Error("Twilio isn't connected yet.");

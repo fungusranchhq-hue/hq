@@ -1,16 +1,15 @@
 // Sending pick lists as the owner's Workspace address (GMAIL_SENDER) through the Gmail API.
 // Send-only permission: it can't read that mailbox. Replies go straight to that address.
-// The HQ inbox and its Apps Script watcher are untouched and keep doing invoices and deposits.
 //
-// BACKUP READER (off until needed): if Google ever cuts the HQ inbox's script, invoices and deposits
-// can be read from a "HQ" label in GMAIL_READER instead (a Gmail filter files them there, skipping the
-// inbox). /poll does what the Apps Script watcher did; it runs only once the reader is connected AND
-// a Cloud Scheduler job calls it. Never run it while the HQ script still polls (double logging).
+// READER: the orders@fungusranch.com inbox (GMAIL_READER), which replaced fungusranchhq@gmail.com and its
+// Apps Script watcher on 2026-12-16. Every 5 minutes Cloud Scheduler calls /poll: new invoice /
+// QuickBooks / bank-deposit emails go to frIngestInvoice exactly as the old watcher sent them, then the
+// thread is labelled HQ/processed (or HQ/error; remove that label in Gmail to retry).
 //
 // One HTTP function `frGmail`:
 //   GET  /connect[?as=reader]   opens Google's permission screen (sender by default)
 //   GET  /callback              Google redirects here; saves the refresh token in gAuth/<sender|reader>
-//   POST /poll                  Cloud Scheduler (X-HQ-Secret): read the HQ label, hand emails to frIngestInvoice
+//   POST /poll                  Cloud Scheduler (X-HQ-Secret): read the orders@ inbox, hand emails to frIngestInvoice
 // (gAuth is never exposed by the app's security rules.)
 import { randomBytes } from "node:crypto";
 
@@ -22,7 +21,7 @@ const SCOPES = {
   sender: "openid email https://www.googleapis.com/auth/gmail.send",
   reader: "openid email https://www.googleapis.com/auth/gmail.modify",
 };
-const SEARCH = "label:hq -label:hq-processed -label:hq-error newer_than:30d";
+const SEARCH = "(has:attachment OR from:intuit.com OR subject:(invoice from fungus ranch) OR subject:deposit OR pnfp.com) -label:HQ-processed -label:HQ-error -in:sent newer_than:30d";
 const LABEL = "HQ/processed", ERROR_LABEL = "HQ/error";
 
 const env = () => ({
@@ -86,7 +85,7 @@ export function createGmail({ db }) {
     return out;
   }
 
-  // ---------- backup reader (same payload and rules as the HQ Apps Script watcher) ----------
+  // ---------- reader (same payload and rules as the old HQ Apps Script watcher) ----------
   const header = (msg, name) => (msg.payload?.headers || []).find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
   function walk(p, acc = []) { if (!p) return acc; acc.push(p); (p.parts || []).forEach((c) => walk(c, acc)); return acc; }
   function bodyText(msg) {
@@ -126,7 +125,7 @@ export function createGmail({ db }) {
         const qb = /intuit\.com|quickbooks/i.test(from) || /invoice\s*#?\s*\d+\s+from fungus ranch/i.test(subject);
         const deposit = /deposit/i.test(subject) || /pnfp\.com|pinnacle/i.test(`${from} ${text.slice(0, 3000)}`);
         if (!atts.length && !qb && !deposit) continue;
-        const payload = { messageId: m.id, threadId: t.id, from, subject, date: new Date(Number(m.internalDate)).toISOString(), bodyText: text.slice(0, 4000), attachments: atts };
+        const payload = { messageId: m.id, threadId: t.id, mailbox: env().reader, from, subject, date: new Date(Number(m.internalDate)).toISOString(), bodyText: text.slice(0, 4000), attachments: atts };
         const r = await fetch(INGEST_URL, { method: "POST", headers: { "Content-Type": "application/json", "X-HQ-Secret": process.env.INGEST_SECRET }, body: JSON.stringify(payload) });
         sent++;
         if (r.status !== 200) { ok = false; console.warn("ingest", subject, r.status, (await r.text()).slice(0, 300)); }
@@ -170,11 +169,11 @@ export function createGmail({ db }) {
           return res.status(400).send(page("Permission box unticked", "Google's screen has a checkbox for the Gmail permission. Try again and tick it."));
         await db.collection("gAuth").doc(as).set({ refreshToken: j.refresh_token, email, scope: granted, connected: true, error: null, connectedAt: new Date().toISOString() });
         delete tokens[as];
-        return res.send(page("Connected ✓", as === "reader" ? `Fungus Ranch HQ can now read the "HQ" folder in ${email}. You can close this tab.` : `Fungus Ranch HQ can now send pick lists as ${email}. It can't read that mailbox. You can close this tab.`));
+        return res.send(page("Connected ✓", as === "reader" ? `Fungus Ranch HQ can now read invoices and bank deposits from ${email}. You can close this tab.` : `Fungus Ranch HQ can now send pick lists as ${email}. It can't read that mailbox. You can close this tab.`));
       }
       if (path === "/poll" && req.method === "POST") {
         if (!process.env.INGEST_SECRET || req.get("x-hq-secret") !== process.env.INGEST_SECRET) return res.status(403).send("forbidden");
-        if (!(await connected("reader"))) return res.json({ ok: true, skipped: "backup reader not connected" });
+        if (!(await connected("reader"))) return res.json({ ok: true, skipped: "reader not connected" });
         return res.json({ ok: true, ...(await poll()) });
       }
       res.status(404).send("not found");

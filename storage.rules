@@ -1,29 +1,34 @@
 rules_version = '2';
-// Paths: /{businessId}/products/..., /{businessId}/invoices/..., /{businessId}/pickLists/...
+// Fungus Ranch HQ — Cloud Storage rules for the shared bucket mycopop-hq.firebasestorage.app.
+// Only the /fungus-ranch/ folder is used (Mycopop stores nothing here). Everything else is closed.
+//
+// Staff check: a verified Google sign-in on a @fungusranch.com address (the Fungus Ranch Workspace).
+// Storage rules can't read the named Firestore database "fungus-ranch" where /staff lives, and Auth is
+// shared with Mycopop, so the Workspace domain is the gate.
 service firebase.storage {
   match /b/{bucket}/o {
-    function staffBusiness() {
-      return firestore.get(/databases/(default)/documents/staff/$(request.auth.token.email.lower())).data.businessId;
-    }
-    function isStaffOf(b) {
+    function isFrStaff() {
       return request.auth != null && request.auth.token.email_verified == true
-        && firestore.exists(/databases/(default)/documents/staff/$(request.auth.token.email.lower()))
-        && staffBusiness() == b;
+        && request.auth.token.email.lower().matches('.*@fungusranch[.]com');
     }
-    // Product + pick list photos are shown in public emails and pages.
-    match /{businessId}/products/{rest=**} {
+    function okImage(maxMb) {
+      return request.resource.size < maxMb * 1024 * 1024 && request.resource.contentType.matches('image/.*');
+    }
+    // Product + pick list photos appear in pick list emails and public pages.
+    match /fungus-ranch/products/{rest=**} {
       allow read: if true;
-      allow write: if isStaffOf(businessId) && request.resource.size < 15 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow create, update: if isFrStaff() && okImage(15);
+      allow delete: if isFrStaff();
     }
-    match /{businessId}/pickLists/{rest=**} {
+    match /fungus-ranch/pickLists/{rest=**} {
       allow read: if true;
-      allow write: if isStaffOf(businessId) && request.resource.size < 15 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow create, update: if isFrStaff() && okImage(15);
+      allow delete: if isFrStaff();
     }
-    // Invoices and everything else: staff only.
-    match /{businessId}/{rest=**} {
-      allow read, write: if isStaffOf(businessId) && (request.resource == null || request.resource.size < 25 * 1024 * 1024);
+    // Anything else under fungus-ranch (e.g. invoice scans): staff only.
+    match /fungus-ranch/{folder}/{rest=**} {
+      allow read, delete: if isFrStaff() && !(folder in ['products', 'pickLists']);
+      allow create, update: if isFrStaff() && !(folder in ['products', 'pickLists']) && request.resource.size < 25 * 1024 * 1024;
     }
   }
 }

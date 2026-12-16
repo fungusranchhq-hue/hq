@@ -33,7 +33,7 @@ btn.onclick = async () => {
     const j = await r.json();
     if (!j.ok) throw new Error(j.error);
     btn.hidden = true; show("You're unsubscribed. You won't get the pick list by email anymore.", true);
-  } catch (e) { btn.disabled = false; btn.textContent = "Unsubscribe me"; show((e.message || "Something went wrong") + " Email fungusranchhq@gmail.com and we'll take you off the list.", false); }
+  } catch (e) { btn.disabled = false; btn.textContent = "Unsubscribe me"; show((e.message || "Something went wrong") + " Email orders@fungusranch.com and we'll take you off the list.", false); }
 };
 </script>
 </body>
