@@ -131,7 +131,14 @@ export function renderDashboard(view) {
       <div class="kpi ${s.margin != null && s.margin < 0.35 ? "warn" : ""}"><div class="kl">Gross margin</div><div class="kv2">${pct(s.margin)}</div><div class="ks">target 35–45%</div></div>
       <div class="kpi"><div class="kl">Unpaid invoices</div><div class="kv2">${k$(ar)}</div><div class="ks">${open.length} open (all time)${overdueN ? ` · <b style="color:var(--bad)">${overdueN} overdue</b>` : ""}</div></div>
     </div>
-    ${s.coverage < 0.999 && s.revenue ? `<div class="callout fine">COGS and profit only count sales of products that have a cost on the Products tab (${pct(s.coverage)} of sales in this period). Add costs to the products listed under "Needs a cost" to fill in the rest.</div>` : ""}
+    ${s.coverage < 0.999 && s.revenue ? (() => {
+      // Name exactly which sales are left out, and why, so the fix is obvious.
+      const gap = (rows) => rows.map((r) => `${esc(r.name)} (${money(r.revenue - r.costed)})`).join(", ");
+      const parts = [];
+      if (unmapped.length) parts.push(`<b>not linked to a product</b> (tap "map" in the table below): ${gap(unmapped)}`);
+      if (noCost.length) parts.push(`<b>product has no cost for that date</b> (add one on the Products tab): ${gap(noCost)}`);
+      return `<div class="callout fine">COGS and profit cover ${pct(s.coverage)} of sales in this period. Left out: ${parts.join("; ") || "sales without a quantity"}.</div>`;
+    })() : ""}
 
     <div class="section-title">${monthly ? "Monthly" : "Weekly"} sales and gross profit</div>
     <div class="chart" role="img" aria-label="Sales and gross profit by ${monthly ? "month" : "week"}">
