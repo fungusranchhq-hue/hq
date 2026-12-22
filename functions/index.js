@@ -12,6 +12,7 @@ import { getAuth } from "firebase-admin/auth";
 import { randomBytes } from "node:crypto";
 import { registerQbo } from "./qbo.js";
 import { createGmail } from "./gmail.js";
+import { registerCollections } from "./collections.js";
 
 const BID = "fungus-ranch";
 const adminApp = initializeApp();
@@ -564,5 +565,6 @@ functions.http("frTwilioInbound", async (req, res) => {
 });
 
 // QuickBooks cash-flow sync (read-only): see qbo.js.
-registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps, norm, FieldValue });
+const qbo = registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps, norm, FieldValue });
+registerCollections({ functions, db, BID, cors, staffFromToken, gmailSend, twilioSend, qbo, FieldValue });
 functions.http("frGmail", (req, res) => gmail.route(req, res));

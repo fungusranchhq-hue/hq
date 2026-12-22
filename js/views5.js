@@ -2,7 +2,7 @@
 // Read-only copies of QuickBooks invoices (status + balance) and customer payments, kept current by the frQbo function.
 let X;
 export function initViews5(ctx) { X = ctx; }
-const UI = { range: "12w", busy: "" };
+const UI = { range: "12w", busy: "", sub: "overview" };
 const QBO_URL = "https://us-central1-mycopop-hq.cloudfunctions.net/frQbo";
 
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -33,6 +33,7 @@ export function cashModel() {
 }
 
 export function renderCash(view) {
+  if (UI.sub === "late") return renderLate(view);
   const { esc, money, get } = X;
   const biz = get("businesses")[0] || {};
   const qb = biz.qb || {};
@@ -46,7 +47,7 @@ export function renderCash(view) {
   const status = X.S().demo ? `<span class="pill">demo</span> Sample data only. QuickBooks connects in the live app.`
     : qb.connected ? `<span class="pill ok">connected</span> ${qb.company ? esc(qb.company) + " · " : ""}${qb.lastSyncAt ? `synced ${ago(qb.lastSyncAt)}` : "first sync pending"}${qb.lastError ? ` · <span style="color:var(--bad)">last try failed: ${esc(qb.lastError)}</span>` : ""}`
     : `<span class="pill warn">not connected</span> Connect QuickBooks once and invoices, payments and bills keep themselves up to date.`;
-  const head = `<div class="toolbar cash-head"><span class="count">${status}</span>
+  const head = `${subTabs()}<div class="toolbar cash-head"><span class="count">${status}</span>
     ${qb.connected ? `<button class="btn" id="qbSync" ${UI.busy ? "disabled" : ""}>${UI.busy === "sync" ? '<span class="spinner"></span>Syncing…' : "Sync now"}</button>`
                    : `<button class="btn primary" id="qbConnect" ${UI.busy ? "disabled" : ""}>${UI.busy === "connect" ? '<span class="spinner"></span>Opening…' : "Connect QuickBooks"}</button>`}</div>`;
 
@@ -189,4 +190,176 @@ function wire(view, qb) {
   if (s) s.onclick = () => run("sync", "sync", (r) => X.toast(r.ok ? `Synced: ${r.qbInvoices} invoices, ${r.qbPayments} payments, ${r.qbBills} bills, ${r.qbBillPayments} bill payments changed.` : "Sync failed: " + (r.error || "unknown error")));
   const rg = X.$("#cashRange", view);
   if (rg) rg.onchange = (e) => { UI.range = e.target.value; X.render(); };
+  wireSub(view);
+}
+
+// =====================================================================
+// LATE PAYERS (collections). The frCollections function sends the reminders; this screen shows
+// where each customer stands and lets you set contacts, log a promise to pay, pause, or mark handled.
+// =====================================================================
+const COL_URL = "https://us-central1-mycopop-hq.cloudfunctions.net/frCollections";
+const COL_DEFAULTS = { testMode: true, testTo: "allen@fungusranch.com", alertEmail: "allen@fungusranch.com", step2Days: 7, step3Days: 10, uncollectableDays: 60, cc2OnStep2: true, holdEmailsWhenCalling: true, signature: "Allen\nFungus Ranch" };
+const STAGES = [
+  { k: 3, title: "Call now", note: "10+ days late. No more emails; call the chef." },
+  { k: 2, title: "Firmer reminder sent", note: "A week late." },
+  { k: 1, title: "Reminder sent", note: "Friendly reminder on the due date." },
+  { k: 0, title: "Due, reminder goes out next run", note: "Weekdays at 9am." },
+];
+function lateCount() {
+  const t = iso(new Date());
+  return new Set(X.get("qbInvoices").filter((i) => !i.deleted && i.status !== "void" && i.balance > 0.004 && i.due && i.due <= t).map((i) => i.clientId || i.customer)).size;
+}
+function subTabs() {
+  const n = lateCount();
+  return `<div class="toolbar"><div class="seg" role="tablist">
+    <label><input type="radio" name="cashSub" value="overview" ${UI.sub === "overview" ? "checked" : ""}><span>Overview</span></label>
+    <label><input type="radio" name="cashSub" value="late" ${UI.sub === "late" ? "checked" : ""}><span>Late payers${n ? ` (${n})` : ""}</span></label></div></div>`;
+}
+function wireSub(view) { X.$$('input[name="cashSub"]', view).forEach((r) => (r.onchange = () => { UI.sub = r.value; X.render(); })); }
+async function colCall(route) {
+  const tok = await X.idToken();
+  const r = await fetch(`${COL_URL}/${route}`, { method: "POST", headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) }, body: "{}" });
+  return r.json().catch(() => ({ ok: false, error: `Error ${r.status}` }));
+}
+const telOf = (p) => String(p || "").replace(/[^\d+]/g, "");
+
+export function renderLate(view) {
+  const { esc, money, get } = X;
+  const biz = get("businesses")[0] || {};
+  const cfg = { ...COL_DEFAULTS, ...(biz.collections || {}) };
+  const last = biz.collectionsLastRun;
+  const todayS = iso(new Date());
+  const clients = new Map(get("clients").map((c) => [c.id, c]));
+  const logs = get("collectionLog").filter((l) => cfg.testMode || !l.test);
+  const sentBy = new Map(); // qbId -> {step, sentAt}
+  logs.forEach((l) => { const p = sentBy.get(l.qbId); if (!p || l.step > p.step) sentBy.set(l.qbId, l); });
+  const open = get("qbInvoices").filter((i) => !i.deleted && i.status !== "void" && i.balance > 0.004 && i.due && i.due <= todayS);
+  const byC = new Map();
+  for (const i of open) {
+    const key = i.clientId || "n:" + i.customer, c = clients.get(i.clientId);
+    const b = c?.billing || {};
+    if (b.handled?.[i.qbId]) continue;
+    const late = daysBetween(i.due, todayS), sent = sentBy.get(i.qbId);
+    const r = byC.get(key) || { key, c, b, name: c?.businessName || i.customer, invs: [], total: 0, oldest: 0, stage: 0, last: null, billEmail: i.billEmail };
+    r.invs.push({ ...i, late, sent }); r.total += i.balance; r.oldest = Math.max(r.oldest, late);
+    if (late >= cfg.step3Days) r.stage = 3; else if (sent) r.stage = Math.max(r.stage, sent.step);
+    if (sent && (!r.last || sent.sentAt > r.last.sentAt)) r.last = sent;
+    byC.set(key, r);
+  }
+  const rows = [...byC.values()].sort((a, b) => b.total - a.total);
+  const promised = rows.filter((r) => r.b.promiseDate && r.b.promiseDate >= todayS), paused = rows.filter((r) => r.b.paused && !promised.includes(r));
+  const active = rows.filter((r) => !promised.includes(r) && !paused.includes(r));
+  const totalLate = rows.reduce((t, r) => t + r.total, 0);
+  const stepName = (n) => ["", "reminder", "firmer reminder", "call alert"][n] || "";
+
+  const card = (r) => {
+    const chefName = r.b.chefName || r.c?.contactName || "", chefPhone = r.b.chefPhone || r.c?.mobile || "", chefEmail = r.b.chefEmail || "";
+    const billing = r.b.email || r.billEmail || "";
+    return `<div class="tbl" style="margin:8px 0"><table><tr class="${r.stage === 3 ? "lowm" : ""}"><td>
+      <b>${esc(r.name)}</b> · <b style="color:var(--bad)">${money(r.total)}</b> late · oldest ${r.oldest} day${r.oldest === 1 ? "" : "s"}
+      ${r.oldest > cfg.uncollectableDays ? ` <span class="pill bad">over ${cfg.uncollectableDays} days: may be uncollectable</span>` : ""}
+      ${r.b.promiseDate && r.b.promiseDate >= todayS ? ` <span class="pill ok">promised by ${fmt(r.b.promiseDate)}</span>` : ""}${r.b.paused ? ' <span class="pill warn">reminders paused</span>' : ""}
+      <div class="fine">${r.invs.sort((a, b) => b.late - a.late).map((i) => `#${esc(i.num)} ${money(i.balance)} · ${i.late ? `${i.late}d late` : "due today"}${i.sent ? ` · ${stepName(i.sent.step)} ${fmt(i.sent.sentAt.slice(0, 10))}${i.sent.test ? " (test)" : ""}` : ""}`).join("<br>")}</div>
+      <div class="fine" style="margin-top:4px">Chef: ${chefName ? esc(chefName) : "<i>none</i>"}${chefPhone ? ` · <a href="tel:${esc(telOf(chefPhone))}">call</a> · <a href="sms:${esc(telOf(chefPhone))}">text</a>` : ""}${chefEmail ? ` · ${esc(chefEmail)}` : ""}
+        · Billing: ${billing ? esc(billing) : '<b style="color:var(--bad)">no email</b>'}${r.b.email2 ? `, ${esc(r.b.email2)}` : ""}</div>
+      ${r.c ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn small ghost" data-act="contacts" data-k="${esc(r.key)}">Contacts</button>
+        <button class="btn small ghost" data-act="promise" data-k="${esc(r.key)}">Promise to pay</button>
+        <button class="btn small ghost" data-act="pause" data-k="${esc(r.key)}">${r.b.paused ? "Resume reminders" : "Pause reminders"}</button>
+        <button class="btn small ghost" data-act="handled" data-k="${esc(r.key)}">Mark handled</button></div>` : `<div class="fine">Not linked to a client in the app, so contacts can't be saved yet.</div>`}
+    </td></tr></table></div>`;
+  };
+
+  view.innerHTML = `${subTabs()}
+    <div class="send-status ${cfg.testMode ? "warn" : "ok"}" style="margin-bottom:10px">${cfg.testMode
+      ? `<b>Test mode:</b> every customer reminder goes to ${esc(cfg.testTo)} only, marked with who it would have gone to.`
+      : `<b>Live:</b> reminders go to customers' billing contacts.`}
+      Runs weekdays at 9am Central.${last ? ` Last run ${fmt(last.at.slice(0, 10))}: ${last.sent} email${last.sent === 1 ? "" : "s"}${last.calls ? `, ${last.calls} to call` : ""}${last.testMode ? " (test)" : ""}.` : " Hasn't run yet."}</div>
+    <div class="toolbar"><span class="count">${rows.length} customer${rows.length === 1 ? "" : "s"} late · ${money(totalLate)}</span>
+      <button class="btn small ghost" id="colPreview" ${UI.busy ? "disabled" : ""}>${UI.busy === "preview" ? '<span class="spinner"></span>Checking…' : "Preview next run"}</button>
+      <button class="btn small" id="colRun" ${UI.busy ? "disabled" : ""}>${UI.busy === "run" ? '<span class="spinner"></span>Sending…' : "Run now"}</button>
+      <button class="btn small ghost" id="colSettings">Settings</button></div>
+    ${STAGES.map((st) => { const rs = active.filter((r) => r.stage === st.k); return rs.length ? `<div class="section-title">${st.title} · ${rs.length} <span class="fine" style="font-weight:400">${st.note}</span></div>${rs.map(card).join("")}` : ""; }).join("")}
+    ${promised.length ? `<div class="section-title">Promised to pay · ${promised.length} <span class="fine" style="font-weight:400">No reminders until the promised date passes.</span></div>${promised.map(card).join("")}` : ""}
+    ${paused.length ? `<div class="section-title">Reminders paused · ${paused.length}</div>${paused.map(card).join("")}` : ""}
+    ${rows.length ? "" : '<div class="empty">Nobody is late. 🎉</div>'}
+    <p class="fine" style="margin-top:14px">Each invoice gets a friendly email on its due date and a firmer one at ${cfg.step2Days} days late (one email per customer, listing all their invoices). At ${cfg.step3Days} days you get an alert to call, and the customer gets no more emails. QuickBooks is re-checked right before anything is sent, so a paid invoice never gets a reminder. The app never charges anyone or changes QuickBooks.</p>`;
+
+  const find = (k) => byC.get(k);
+  const saveBilling = (r, patch) => X.S().save("clients", r.c.id, { billing: { ...(r.c.billing || {}), ...patch } });
+  const note = (type, r, extra = {}) => X.S().save("activity", null, { type, customer: r.name, clientId: r.c.id, by: X.me()?.email || null, at: new Date().toISOString(), ...extra }).catch(() => {});
+  X.$$("[data-act]", view).forEach((b) => (b.onclick = () => {
+    const r = find(b.dataset.k); if (!r?.c) return;
+    const act = b.dataset.act;
+    if (act === "pause") return X.guarded(b, async () => { await saveBilling(r, { paused: !r.b.paused }); note(r.b.paused ? "resume" : "pause", r); X.toast(r.b.paused ? "Reminders back on" : "Reminders paused"); });
+    if (act === "handled") return X.guarded(b, async () => {
+      if (!(await X.ask(`Mark ${r.name}'s ${r.invs.length} late invoice${r.invs.length === 1 ? "" : "s"} as handled? They leave this list and get no more reminders. New invoices still get reminders.`))) return;
+      const handled = { ...(r.b.handled || {}) }; r.invs.forEach((i) => (handled[i.qbId] = true));
+      await saveBilling(r, { handled }); note("handled", r, { invoices: r.invs.map((i) => i.num) }); X.toast("Marked handled");
+    });
+    if (act === "promise") return X.openSheet(`Promise to pay: ${r.name}`, `<form id="pf">
+      <div class="field"><label>They said they'll pay by</label><input type="date" name="d" required value="${esc(r.b.promiseDate || iso(addDays(new Date(), 7)))}"></div>
+      <p class="fine">No reminders until this date. If it's still unpaid after, reminders pick back up.</p>
+      <div class="actions"><div class="right"><button type="button" class="btn ghost" data-close>Cancel</button>${r.b.promiseDate ? '<button type="button" class="btn ghost" id="pfClear">Clear</button>' : ""}<button class="btn" id="pfSave">Save</button></div></div></form>`, (body) => {
+      const f = X.$("#pf", body);
+      const clr = X.$("#pfClear", body); if (clr) clr.onclick = () => X.guarded(clr, async () => { await saveBilling(r, { promiseDate: null }); X.closeSheet(); });
+      f.onsubmit = (e) => { e.preventDefault(); X.guarded(X.$("#pfSave", body), async () => { await saveBilling(r, { promiseDate: f.d.value }); note("promise", r, { date: f.d.value }); X.closeSheet(); X.toast("Saved"); }); };
+    });
+    if (act === "contacts") return X.openSheet(`Billing & chef: ${r.name}`, `<form id="cf">
+      <div class="field"><label>Billing contact name</label><input name="name" value="${esc(r.b.name || "")}"></div>
+      <div class="field"><label>Billing email <span class="hint">(reminders go here)</span></label><input name="email" type="email" value="${esc(r.b.email || "")}" placeholder="${esc(r.billEmail || "from QuickBooks")}"></div>
+      <div class="field"><label>Second billing email <span class="hint">(cc'd on the firmer reminder)</span></label><input name="email2" type="email" value="${esc(r.b.email2 || "")}"></div>
+      <div class="field"><label>Chef name</label><input name="chefName" value="${esc(r.b.chefName || "")}" placeholder="${esc(r.c.contactName || "")}"></div>
+      <div class="field"><label>Chef phone</label><input name="chefPhone" type="tel" value="${esc(r.b.chefPhone || "")}" placeholder="${esc(r.c.mobile || "")}"></div>
+      <div class="field"><label>Chef email</label><input name="chefEmail" type="email" value="${esc(r.b.chefEmail || "")}"></div>
+      <p class="fine">Blank billing email uses the one on the QuickBooks invoice. Blank chef fields use the client's main contact.</p>
+      <div class="actions"><div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="cfSave">Save</button></div></div></form>`, (body) => {
+      const f = X.$("#cf", body);
+      f.onsubmit = (e) => { e.preventDefault(); X.guarded(X.$("#cfSave", body), async () => {
+        const v = Object.fromEntries(["name", "email", "email2", "chefName", "chefPhone", "chefEmail"].map((k) => [k, f[k].value.trim() || null]));
+        await saveBilling(r, v); note("contacts", r); X.closeSheet(); X.toast("Contacts saved");
+      }); };
+    });
+  }));
+
+  const busy = async (k, route, done) => {
+    if (X.S().demo) return X.toast("Demo mode: reminders only run in the live app.");
+    UI.busy = k; X.render();
+    try { done(await colCall(route)); } catch (e) { X.toast("Couldn't reach the app server: " + e.message); }
+    finally { UI.busy = ""; X.render(); }
+  };
+  X.$("#colPreview", view).onclick = () => busy("preview", "preview", (j) => {
+    if (!j.ok) return X.toast("Preview failed: " + (j.error || "unknown"));
+    X.openSheet("Next run would send", `${j.testMode ? '<p class="fine"><b>Test mode:</b> all of these go to you, not the customer.</p>' : ""}
+      ${j.emails.length ? j.emails.map((e) => `<div style="margin:6px 0"><b>${esc(e.customer)}</b> · ${e.step === 1 ? "reminder" : "firmer reminder"} to ${esc(e.to || "?")}${e.cc ? `, cc ${esc(e.cc)}` : ""}<div class="fine">${esc(e.invoices.join(", "))}</div></div>`).join("") : '<p class="fine">No customer emails.</p>'}
+      ${j.calls.length ? `<div class="section-title">Call alert to you</div>${j.calls.map((c) => `<div style="margin:6px 0"><b>${esc(c.customer)}</b> · ${money(c.total)}<div class="fine">${esc(c.invoices.join(", "))}${c.heldEmails?.length ? ` · newer, no email while calling: ${esc(c.heldEmails.join(", "))}` : ""}</div></div>`).join("")}` : ""}
+      ${j.needContact.length ? `<p><b>No billing email:</b> ${esc(j.needContact.join(", "))}</p>` : ""}
+      ${j.skipped.length ? `<p class="fine">Skipped: ${esc(j.skipped.map((x) => `${x.customer} #${x.num} (${x.why})`).join("; "))}</p>` : ""}
+      <div class="actions"><div class="right"><button class="btn" data-close>Close</button></div></div>`);
+  });
+  X.$("#colRun", view).onclick = async () => {
+    if (!cfg.testMode && !(await X.ask("Test mode is OFF. This emails real customers now. Send?"))) return;
+    busy("run", "run", (j) => X.toast(j.ok ? (j.skipped === "weekend" ? "Reminders don't go out on weekends." : `Sent ${j.sent} email${j.sent === 1 ? "" : "s"}${j.calls ? `, ${j.calls} to call` : ""}${j.testMode ? " (test, to you)" : ""}.`) : "Run failed: " + (j.error || "unknown")));
+  };
+  X.$("#colSettings", view).onclick = () => X.openSheet("Collections settings", `<form id="sf">
+    <div class="field"><label><input type="checkbox" name="testMode" ${cfg.testMode ? "checked" : ""}> Test mode (send every reminder to the test address instead of the customer)</label></div>
+    <div class="field"><label>Test address</label><input name="testTo" type="email" value="${esc(cfg.testTo)}"></div>
+    <div class="field"><label>Call alerts go to</label><input name="alertEmail" type="email" value="${esc(cfg.alertEmail)}"></div>
+    <div class="grid2"><div class="field"><label>Firmer reminder at (days late)</label><input name="step2Days" type="number" min="1" value="${cfg.step2Days}"></div>
+      <div class="field"><label>Call alert at (days late)</label><input name="step3Days" type="number" min="2" value="${cfg.step3Days}"></div></div>
+    <div class="field"><label><input type="checkbox" name="cc2OnStep2" ${cfg.cc2OnStep2 ? "checked" : ""}> Cc the second billing email on the firmer reminder</label></div>
+    <div class="field"><label><input type="checkbox" name="holdEmailsWhenCalling" ${cfg.holdEmailsWhenCalling ? "checked" : ""}> No reminder emails to a customer while you're calling them</label></div>
+    <div class="field"><label>Signature</label><textarea name="signature" rows="2">${esc(cfg.signature)}</textarea></div>
+    <div class="actions"><div class="right"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" id="sfSave">Save</button></div></div></form>`, (body) => {
+    const f = X.$("#sf", body);
+    f.onsubmit = (e) => { e.preventDefault(); X.guarded(X.$("#sfSave", body), async () => {
+      const next = { testMode: f.testMode.checked, testTo: f.testTo.value.trim(), alertEmail: f.alertEmail.value.trim(), step2Days: +f.step2Days.value, step3Days: +f.step3Days.value,
+        cc2OnStep2: f.cc2OnStep2.checked, holdEmailsWhenCalling: f.holdEmailsWhenCalling.checked, signature: f.signature.value.trim() };
+      if (!(next.step3Days > next.step2Days)) return X.toast("The call alert has to come after the firmer reminder.");
+      if (cfg.testMode && !next.testMode && !(await X.ask("Turn off test mode? From the next run, reminders go to real customers."))) return;
+      await X.S().save("businesses", "fungus-ranch", { collections: { ...(biz.collections || {}), ...next } });
+      X.closeSheet(); X.toast("Saved");
+    }); };
+  });
+  wireSub(view);
 }

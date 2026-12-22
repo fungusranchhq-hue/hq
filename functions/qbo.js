@@ -109,6 +109,7 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
       businessId: BID, qbId: String(x.Id), num: x.DocNumber || "", date: x.TxnDate || null, due: x.DueDate || x.TxnDate || null,
       customer: x.CustomerRef?.name || "", customerQbId: x.CustomerRef?.value || null, clientId: clientByName.get(norm(x.CustomerRef?.name)) || null,
       total, balance, status: voided ? "void" : balance <= 0.004 ? "paid" : balance < total ? "partial" : "open",
+      billEmail: x.BillEmail?.Address || null, billEmailCc: x.BillEmailCc?.Address || null,
       qbUpdated: x.MetaData?.LastUpdatedTime || null,
     };
   }
@@ -176,6 +177,9 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
       if (full) {
         const rows = await Promise.all(ENTITIES.map((e) => queryAll(e.qb, `TxnDate >= '${HISTORY_FROM}'`)));
         ENTITIES.forEach((e, i) => (got[e.qb].live = rows[i]));
+        // Unpaid invoices from before HISTORY_FROM still matter for collections.
+        const ids = new Set(got.Invoice.live.map((x) => String(x.Id)));
+        (await queryAll("Invoice", "Balance > '0'")).forEach((x) => { if (!ids.has(String(x.Id))) got.Invoice.live.push(x); });
       } else {
         const since = new Date(last.getTime() - 5 * 60e3).toISOString();
         const j = await qbGet(`cdc?entities=${ENTITIES.map((e) => e.qb).join(",")}&changedSince=${encodeURIComponent(since)}`);
@@ -306,4 +310,5 @@ export function registerQbo({ functions, db, BID, cors, staffFromToken, loadMaps
       return res.status(500).json({ ok: false, error: String(e.message || e) });
     }
   });
+  return { sync, qbGet };
 }

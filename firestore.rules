@@ -46,6 +46,10 @@ service cloud.firestore {
     match /qbPayments/{id} { allow read: if ownsExisting(); allow write: if false; }
     match /qbBills/{id} { allow read: if ownsExisting(); allow write: if false; }
     match /qbBillPayments/{id} { allow read: if ownsExisting(); allow write: if false; }
+    // Collections: reminder log is written only by the frCollections function. Activity: staff can add
+    // entries (mark handled, promise to pay); nobody edits or deletes history.
+    match /collectionLog/{id} { allow read: if ownsExisting(); allow write: if false; }
+    match /activity/{id} { allow read: if ownsExisting(); allow create: if ownsIncoming(); allow update, delete: if false; }
 
     // Published pick list pages: anyone can read; staff of the business write.
     match /publicPickLists/{week} {
