@@ -104,6 +104,10 @@ function sellQty(line, p) {
   if (line.quantity == null) return null;
   const u = (line.unit || "").toLowerCase();
   if (u && u === (p.sellUnit || "").toLowerCase()) return line.quantity;
+  // Weight on the invoice in a different unit than the product sells in (e.g. 0.12 lb of a truffle sold by the oz): convert.
+  const OZ = { oz: 1, ounce: 1, ounces: 1, lb: 16, lbs: 16, pound: 16, pounds: 16, g: 1 / 28.3495, gram: 1 / 28.3495, grams: 1 / 28.3495, kg: 35.274 };
+  const su = (p.sellUnit || "").toLowerCase();
+  if (OZ[u] && OZ[su]) return line.quantity * OZ[u] / OZ[su];
   return line.quantity * (p.conversionFactor || 1); // invoice quantities are in the product's buy unit
 }
 
@@ -198,7 +202,7 @@ export function reviewPurchase(pid) {
           quantityIn: +sq.toFixed(4), quantityLeft: +sq.toFixed(4), unit: prod.sellUnit, costPerSellUnit: +cps.toFixed(4) } });
         // newest invoice sets the product's cost (the dashboard's COGS updates live)
         const prev = costUpdates.get(prod.id);
-        if (!prev || date >= prev.date) costUpdates.set(prod.id, { date, cps, buyCost: (l.unit || "").toLowerCase() === (prod.sellUnit || "").toLowerCase() ? cps * (prod.conversionFactor || 1) : l.unitCost });
+        if (!prev || date >= prev.date) costUpdates.set(prod.id, { date, cps, buyCost: (l.unit || "").toLowerCase() === (prod.sellUnit || "").toLowerCase() || (l.unit && sq !== l.quantity * (prod.conversionFactor || 1)) ? cps * (prod.conversionFactor || 1) : l.unitCost });
         // remember the supplier's wording so next time it matches automatically
         const item = lines.find((x) => x.id === l.id)?.itemName;
         if (item) await X.addAlias(item, "supplier", prod.id, true);
